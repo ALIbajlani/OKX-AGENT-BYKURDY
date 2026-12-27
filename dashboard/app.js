@@ -49,6 +49,11 @@ const OUTCOMES = {
   good_only_on_seen: ['no', 'loss', T('فشلت على الأسعار الجديدة: ربحت في فترة الدراسة فقط', 'Failed on new prices: it gained only on the studied period')],
   inconsistent: ['wait', '', T('غير ثابتة: ربحت في المقفلة وخسرت قبلها', 'Inconsistent: it gained on the kept-aside period and lost before it')],
   may_be_chance: ['wait', '', T('قد تكون صدفة: ربحت في الفترتين، لكن متوسط الصفقة في المقفلة لا يتميّز عن الصفر', 'May be chance: it gained on both periods, but the average kept-aside trade cannot be told apart from zero')],
+  few_studied: ['wait', '', T('لا دليل كافٍ: صفقات فترة الدراسة أقل من 30، فبقيت المقفلة مغلقة', 'Not enough evidence: fewer than 30 trades on the studied period, so the kept-aside one stayed closed')],
+  fails_studied: ['no', 'loss', T('فشلت في الدراسة: خسرت حيث سُمح لها أن تدرس، فبقيت المقفلة مغلقة', 'Failed where it studied: it lost on the period it could study, so the kept-aside one stayed closed')],
+  looks_ahead: ['no', 'loss', T('تنظر إلى المستقبل: ربحها في الدراسة غير حقيقي، فبقيت المقفلة مغلقة', 'Looks ahead: its gain on the studied period is not real, so the kept-aside one stayed closed')],
+  unchecked: ['wait', '', T('لم تُفحص: صفقاتها الحديثة أقل من أن يُتحقق من أنها لا تنظر إلى المستقبل', 'Not checked: too few recent trades to verify that it does not look ahead')],
+  may_look: ['wait', '', T('ربحت في الدراسة: يمكن فتح المقفلة لها مرة واحدة', 'Gained where it studied: the kept-aside period can be opened for it once')],
   candidate: ['yes', 'win', T('مرشحة للتجربة المباشرة، وليست دليلاً على الربح', 'Candidate for paper trading, not proof of profit')],
 };
 const CONDITIONS = {
@@ -83,7 +88,6 @@ const plural = (n, arabic, english) => {
 };
 const trades = (n) => plural(n, ['صفقة واحدة', 'صفقتين', 'صفقات', 'صفقة', 'صفقة'], ['trade', 'trades']);
 const hoursText = (n) => plural(n, ['ساعة واحدة', 'ساعتين', 'ساعات', 'ساعة', 'ساعة'], ['hour', 'hours']);
-const versions = (n) => plural(n, ['نسخة أخرى واحدة', 'نسختين أخريين', 'نسخ أخرى', 'نسخة أخرى', 'نسخة أخرى'], ['other version', 'other versions']);
 const times = (n) => plural(n, ['مرة واحدة', 'مرتين', 'مرات', 'مرة', 'مرة'], ['time', 'times']);
 // The mark keeps a number after the name on the Arabic side of it.
 const coin = (pair) => pair.split('/')[0] + (ar ? '\u200f' : '');
@@ -582,12 +586,16 @@ function experimentsPane() {
   const heads = [[T('رقم', 'No.'), 'num'], [T('الاستراتيجية', 'Strategy')], [T('ما الذي تغيّر', 'What changed')],
     [T('الدراسة USDT', 'Studied USDT'), 'num'], [T('صفقات الدراسة', 'Studied trades'), 'num'],
     [T('المقفلة USDT', 'Kept-aside USDT'), 'num'], [T('صفقات المقفلة', 'Kept-aside trades'), 'num'], [T('الحكم', 'Verdict')]];
-  const markets = Object.entries(newest.test.market).sort((a, b) => b[1] - a[1]);
+  // The kept-aside period of an idea is only named until it is opened for it.
+  const judged = (e) => e.test.trades !== undefined, shown = judged(newest) ? newest.test : newest.train;
+  const markets = Object.entries(shown.market).sort((a, b) => b[1] - a[1]), look = data.look;
+  const room = (x) => h('bdi', { dir: 'ltr' }, share2(x));
   return h('section', {}, title,
-    h('p', {}, T(`كل تجربة تُقاس مرتين: على فترة يُسمح بدراستها (${span(newest.train)})، ثم على فترة مقفلة بعدها (${span(newest.test)}) لا تُستخدم لاختيار أي شيء. النتيجة على المقفلة هي الأصدق.`,
-      `Every experiment is measured twice: on a period that may be studied (${span(newest.train)}), then on a later one kept aside (${span(newest.test)}) that is never used to choose anything. The result on the kept-aside period is the more honest one.`)),
-    newest.test_uses ? h('p', { class: 'muted' }, T(`سبق أن استُخدمت هذه الفترة المقفلة للحكم على ${versions(newest.test_uses)}. كلما تكرر ذلك قلّت قيمة أي نتيجة جيدة عليها.`,
-      `This kept-aside period has already judged ${versions(newest.test_uses)}. The more often that happens, the less a good result on it means.`)) : null,
+    h('p', {}, T(`كل فكرة تُدرس أولاً على فترة يُسمح بدراستها (${span(newest.train)}). الفترة المقفلة بعدها (${span(newest.test)}) لا تُفتح لفكرة إلا إذا ربحت في الدراسة، ومرة واحدة فقط، ونتيجتها لا تُعاد.`,
+      `Every idea is first studied on a period it may learn from (${span(newest.train)}). The later period kept aside (${span(newest.test)}) is opened for an idea only if it gained where it studied, only once, and the result stands.`)),
+    look ? h('p', { class: 'muted' }, look.number === 1 ? T('لم تُفتح هذه الفترة المقفلة لأي فكرة بعد.', 'This kept-aside period has not been opened for any idea yet.')
+      : [T(`عدد النسخ التي فُتحت لها هذه الفترة المقفلة حتى الآن: ${whole(look.number - 1)}. النظرة التالية رقمها ${whole(look.number)}، ويُترك فيها للصدفة `, `Versions this kept-aside period has been opened for so far: ${whole(look.number - 1)}. The next look would be number ${whole(look.number)}, and leaves luck `),
+        room(look.chance), T(' بدل ', ' of room, against '), room(0.025), T(' في النظرة الأولى. كل فكرة لاحقة تحتاج ربحاً أوضح لتُحسب.', ' at the first look. Each later idea needs a clearer gain to count.')]) : null,
     h('div', { class: 'wide', tabindex: 0, role: 'region', 'aria-label': T('التجارب', 'Experiments') },
       h('table', {}, h('caption', { class: 'only-read' }, T('التجارب', 'Experiments')),
         h('thead', {}, h('tr', {}, heads.map(([text, look]) => h('th', { scope: 'col', class: look }, text)))),
@@ -596,7 +604,8 @@ function experimentsPane() {
           return h('tr', {}, h('th', { scope: 'row', class: 'num' }, whole(e.id)), h('td', {}, h('bdi', {}, e.strategy)),
             h('td', {}, h('bdi', { dir: 'auto' }, e.change), e.parent ? h('span', { class: 'muted' }, T(` (تعديل على ${whole(e.parent)})`, ` (changes no. ${whole(e.parent)})`)) : null,
               e.data === newest.data ? null : h('span', { class: 'muted' }, e.data ? T(' · قيست على أسعار أخرى', ' · measured on other prices') : T(' · أسعارها غير مسجّلة', ' · its prices were not recorded'))),
-            money(e.train.profit), h('td', { class: 'num' }, whole(e.train.trades)), money(e.test.profit), h('td', { class: 'num' }, whole(e.test.trades)),
+            money(e.train.profit), h('td', { class: 'num' }, whole(e.train.trades)),
+            ...(judged(e) ? [money(e.test.profit), h('td', { class: 'num' }, whole(e.test.trades))] : [h('td', { class: 'num muted' }, T('مغلقة', 'closed')), h('td', { class: 'num muted' }, '—')]),
             h('td', {}, h('span', { class: `row ${look}` }, icon(name), words)));
         })))),
     h('h3', {}, T(`التجربة ${whole(newest.id)}: ما مدى متانة النتيجة؟`, `Experiment ${whole(newest.id)}: how solid is the result?`)),
@@ -612,19 +621,30 @@ function experimentsPane() {
           : line(T(`دفعت ${paid} تكاليف. تصبح النتيجة صفراً عند تكلفة `, `It paid ${paid} in costs. The result is zero at a cost of `), rate(edge), T(' للجهة، وافتراضنا ', ' a side; we assume '), rate(side), '.',
             edge < side ? T(' أي أنها تخسر بالتكلفة المفترضة.', ' So it loses at the assumed cost.') : edge < 2 * side ? T(' لو تضاعفت التكلفة لخسرت.', ' At twice the assumed cost it loses.') : null);
       const best = part.without_best === null || part.without_best === undefined ? null : line(T('دون أفضل 3 صفقات: ', 'Without its 3 best trades: '), usdt(part.without_best), '.');
-      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(T(`${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `Only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)), cost));
+      if (part.trades === undefined) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(newest.verdict === 'may_look'
+        ? T('ما زالت مغلقة. هذه الفكرة كسبت حق فتحها مرة واحدة، بهذا الأمر في مجلد المشروع:', 'Still closed. This idea earned one look at it, with this command in the project folder:')
+        : T('ما زالت مغلقة، وهذه الفكرة لم تكسب حق فتحها.', 'Still closed, and this idea has not earned a look at it.')),
+        newest.verdict === 'may_look' ? h('code', { class: 'command' }, `powershell -ExecutionPolicy Bypass -File scripts\\evaluate.ps1 --judge ${newest.id}`) : null));
+      // A later look at the same period is held to more than the usual range.
+      const held = part.chance === undefined ? null : line(T(`كانت هذه النظرة رقم ${whole(newest.test_uses + 1)} إلى الفترة المقفلة، فتُرك للصدفة `, `This was look number ${whole(newest.test_uses + 1)} at the kept-aside period, which left luck `), room(part.chance), T('.', ' of room.'),
+        part.bar === null ? null : [T(' بهذا القدر لا يقل متوسط الصفقة عن ', ' With that little room an average trade is worth at least '), usdt(part.bar), '.', part.bar > 0 ? null : T(' وهذا لا يتجاوز الصفر.', ' That does not clear zero.')]);
+      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(T(`${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `Only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)), cost, held));
       const beyond = edges[0] > 0 || edges[1] < 0;
-      return h('li', {}, icon(beyond ? (edges[0] > 0 ? 'yes' : 'no') : 'wait'), h('span', {}, h('b', {}, name),
+      // At a later look the usual range can clear zero while what the idea is held to does not.
+      const short = edges[0] > 0 && typeof part.bar === 'number' && part.bar <= 0;
+      return h('li', {}, icon(short ? 'wait' : beyond ? (edges[0] > 0 ? 'yes' : 'no') : 'wait'), h('span', {}, h('b', {}, name),
         line(T('متوسط الصفقة بين ', 'An average trade lies between '), h('bdi', { dir: 'ltr' }, signed(edges[0])), T(' و', ' and '), usdt(edges[1]), '. ',
-          beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')), cost, best));
+          short ? T('المجال المعتاد فوق الصفر، لكنه لا يكفي في نظرة لاحقة.', 'The usual range is above zero, but that is not enough at a later look.')
+            : beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')), held, cost, best));
     })),
     h('p', { class: 'muted' }, T('المجال يحوي متوسط الصفقة 95 مرة من 100 لو أُعيد سحب الصفقات نفسها. الصفقات ليست مستقلة تماماً، فالمجال الحقيقي أوسع. ', 'The range holds the average trade 95 times in 100 if the same trades are drawn again. Trades are not fully independent, so the true range is wider. '),
       newest.data ? T('بصمة الأسعار المستخدمة: ', 'Fingerprint of the prices used: ') : null, newest.data ? h('bdi', { dir: 'ltr' }, newest.data) : null,
       newest.data ? T('. تتغير البصمة إذا تغيّر أي سعر، ولا تُقارن تجربتان ببصمتين مختلفتين.', '. It changes if any price changes, and two experiments with different fingerprints are not compared.') : null),
-    h('details', {}, h('summary', {}, T(`التجربة ${whole(newest.id)} حسب حالة السوق، في الفترة المقفلة`, `Experiment ${whole(newest.id)} by market condition, on the kept-aside period`)),
+    h('details', {}, h('summary', {}, judged(newest) ? T(`التجربة ${whole(newest.id)} حسب حالة السوق، في الفترة المقفلة`, `Experiment ${whole(newest.id)} by market condition, on the kept-aside period`)
+      : T(`التجربة ${whole(newest.id)} حسب حالة السوق، في فترة الدراسة`, `Experiment ${whole(newest.id)} by market condition, on the studied period`)),
       h('div', { class: 'wide small', tabindex: 0, role: 'region', 'aria-label': T('حسب حالة السوق', 'By market condition') }, h('table', {}, h('caption', { class: 'only-read' }, T('حسب حالة السوق', 'By market condition')), h('thead', {}, h('tr', {}, [[T('حالة السوق', 'Market condition')], [T('نسبتها من الوقت', 'Share of the time'), 'num'], [T('الصفقات', 'Trades'), 'num'], ['USDT', 'num']].map(([text, look]) => h('th', { scope: 'col', class: look }, text)))),
         h('tbody', {}, markets.map(([name, share]) => {
-          const got = newest.test.by_condition[name] ?? { trades: 0, profit: 0 };
+          const got = shown.by_condition[name] ?? { trades: 0, profit: 0 };
           return h('tr', {}, h('th', { scope: 'row' }, condition(name)), h('td', { class: 'num' }, percent(share)), h('td', { class: 'num' }, whole(got.trades)), money(got.profit));
         }))))));
 }

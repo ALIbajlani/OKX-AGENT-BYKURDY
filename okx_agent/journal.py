@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     parent INTEGER,              -- the experiment this one changes, if any
     change TEXT NOT NULL,        -- what is different and why, in words
     train TEXT NOT NULL,         -- JSON: the period that could be studied, and the results on it
-    test TEXT NOT NULL,          -- JSON: the same for the period that was kept aside
+    test TEXT NOT NULL,          -- JSON: the period kept aside, and the results on it once it was opened
     test_uses INTEGER NOT NULL,  -- how many other versions had already been judged on that test period
     verdict TEXT NOT NULL,
     data TEXT                    -- fingerprint of the candles it was measured on

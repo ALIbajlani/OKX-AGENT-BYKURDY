@@ -106,8 +106,18 @@ def _decision(row: sqlite3.Row) -> dict:
     }
 
 
+def _next_look(experiments: list[dict]) -> dict | None:
+    """What the next idea judged on the newest kept-aside period would be held to."""
+    kept = experiments[-1]["test"] if experiments else {}
+    if "first" not in kept:
+        return None
+    number = memory.looks(kept["first"], kept["last"], among=experiments) + 1
+    return {"number": number, "chance": memory.chance(number)}
+
+
 @app.get("/api/state")
 def state(kind: str = "backtest") -> dict:
+    experiments = [memory.as_dict(row) for row in _rows("SELECT * FROM experiments ORDER BY id")]
     newest = {
         name: _rows("SELECT run FROM decisions WHERE run LIKE ? ORDER BY id DESC LIMIT 1", like)
         for name, like in (("backtest", "backtest %"), ("dry_run", "dry_run"))
@@ -138,7 +148,8 @@ def state(kind: str = "backtest") -> dict:
             "count": _rows("SELECT count(*) FROM incidents")[0][0] if incidents else 0,
             "recent": [dict(row) for row in incidents],
         },
-        "experiments": [memory.as_dict(row) for row in _rows("SELECT * FROM experiments ORDER BY id")],
+        "experiments": experiments,
+        "look": _next_look(experiments),
         "replay": {"targets": TARGETS, "hours": HOURS},
         "decisions": [],
         "prices": {},

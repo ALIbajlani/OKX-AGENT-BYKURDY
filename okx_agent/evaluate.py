@@ -1,4 +1,7 @@
-"""Tries a strategy on a period it may study and on a later one kept aside, and remembers the result.
+"""Studies a strategy on the prices it may learn from, and judges it once on a later period kept aside.
+
+Any number of ideas may be studied. The kept-aside period is opened for an idea only after it gained
+where it could study, and only once. Every further idea judged on it needs a clearer gain to count.
 
 A result here says how a strategy behaved on past prices. It never says the strategy is profitable.
 """
@@ -13,7 +16,7 @@ import pandas as pd
 from freqtrade.exceptions import FreqtradeException
 from pandas import DataFrame, Timedelta, Timestamp
 
-from okx_agent import backtest, journal, market_data, memory, regime, safety
+from okx_agent import backtest, journal, lookahead, market_data, memory, regime, safety
 from okx_agent.analyst import WINDOW
 from okx_agent.risk import load_limits
 
@@ -21,7 +24,7 @@ from okx_agent.risk import load_limits
 TEST_SHARE = 0.3  # the last part of the data, never used to choose or tune anything
 MIN_TRADES = 30  # fewer trades than this on the test period decide nothing
 MIN_TRAIN, MIN_TEST = Timedelta(days=30), Timedelta(days=14)
-REDRAWS, SURE = 2000, 0.95  # for the range of an average trade
+REDRAWS = 20000  # for the range of an average trade
 BEST = 3  # a gain that rests on this many trades is not a rule
 PACKAGE = Path(__file__).parent
 COST = float(backtest.COST)
@@ -52,8 +55,25 @@ def interval(profits: pd.Series) -> list[float] | None:
     """
     if len(profits) < MIN_TRADES:
         return None
-    drawn = np.random.default_rng(0).choice(profits.to_numpy(float), (REDRAWS, len(profits))).mean(axis=1)
-    return [round(float(edge), 4) for edge in np.quantile(drawn, [(1 - SURE) / 2, (1 + SURE) / 2])]
+    edges = np.quantile(_redrawn(profits), [memory.ALLOWED / 2, 1 - memory.ALLOWED / 2])
+    return [round(float(edge), 4) for edge in edges]
+
+
+def bar(profits: pd.Series, look: int) -> float | None:
+    """The least an average trade is worth, once luck is given only the room left at this look.
+
+    At the first look it is the low end of the usual range. At every later look at the same
+    kept-aside period it lies lower, so an idea judged after many others needs a clearer gain.
+    """
+    if len(profits) < MIN_TRADES:
+        return None
+    return round(float(np.quantile(_redrawn(profits), memory.chance(look))), 4)
+
+
+def _redrawn(profits: pd.Series) -> np.ndarray:
+    """The average profit of the same trades drawn again, many times over. Always the same draws."""
+    values, random = profits.to_numpy(float), np.random.default_rng(0)
+    return np.concatenate([random.choice(values, (REDRAWS // 10, len(values))).mean(axis=1) for _ in range(10)])
 
 
 def periods(candles: dict[str, DataFrame]) -> tuple[Timestamp, Timestamp, Timestamp]:
@@ -113,6 +133,13 @@ def measure(
     }
 
 
+def studied(train: dict) -> str:
+    """Whether an idea earned a look at the kept-aside period, before it is checked for looking ahead."""
+    if train["trades"] < MIN_TRADES:
+        return "few_studied"
+    return "may_look" if train["profit"] > 0 else "fails_studied"
+
+
 def verdict(train: dict, test: dict) -> str:
     if test["trades"] < MIN_TRADES:
         return "too_few_trades"
@@ -120,17 +147,68 @@ def verdict(train: dict, test: dict) -> str:
         return "good_only_on_seen" if train["profit"] > 0 else "fails"
     if train["profit"] <= 0:
         return "inconsistent"
-    return "candidate" if test["interval"][0] > 0 else "may_be_chance"
+    return "candidate" if test["bar"] > 0 else "may_be_chance"
 
 
 def run(
     strategy: str, change: str, parent: int | None = None, *,
     data: Path | None = None, instruments: Path = backtest.INSTRUMENTS,
 ) -> dict:  # fmt: skip
-    before = memory.experiments().get(parent)
-    if parent is not None and before is None:
+    """Studies an idea on the period that may be studied. The period kept aside stays closed."""
+    if parent is not None and parent not in memory.experiments():
         raise ValueError(f"there is no experiment {parent} to compare with")
-    limits, candles = load_limits(), local_candles(data)
+    candles, (first, cut, last), code, prices = _prepared(strategy, data)
+    trades = _trades(strategy, first, cut - HOUR, data, instruments)
+    train = measure(trades, candles, first, cut - HOUR, load_limits().max_stake)
+    found = studied(train)
+    if found == "may_look":
+        # A strategy that reads later candles gains on any past prices, so it must not earn a look.
+        # The check runs on the newest days and says only whether signals change, never how trades ended.
+        for days in (lookahead.DAYS, (last - cut).days):
+            seen = lookahead.check(strategy, days=days, data=data, instruments=instruments)
+            if seen["enough"]:
+                break
+        found = "unchecked" if not seen["enough"] else "looks_ahead" if seen["looks_ahead"] else found
+    kept = {"first": cut.isoformat(), "last": last.isoformat()}
+    return memory.record(strategy, code, prices, change, train, kept, found, parent)
+
+
+def judge(number: int, *, data: Path | None = None, instruments: Path = backtest.INSTRUMENTS) -> dict:
+    """Opens the kept-aside period for one studied idea. It happens once, and the result stands."""
+    found = memory.experiments().get(number)
+    if found is None:
+        raise ValueError(f"there is no experiment {number}")
+    if memory.judged(found):
+        raise ValueError(f"experiment {number} has already been judged, and its result stands")
+    if found["verdict"] != "may_look":
+        raise ValueError(
+            f"experiment {number} has not earned a look at the kept-aside period. {WORDS[found['verdict']]}"
+        )
+    strategy = found["strategy"]
+    candles, (_, cut, last), code, prices = _prepared(strategy, data)
+    if code != found["version"]:
+        raise ValueError(
+            f"{strategy}, the analyst, the risk rules or the limits changed after experiment {number}"
+            " studied them. Study the code as it is now first"
+        )
+    if prices != found["data"]:
+        raise ValueError(f"the prices changed after experiment {number}. Study the idea on these prices first")
+    for other in memory.experiments().values():
+        if memory.judged(other) and (other["version"], other["data"]) == (code, prices):
+            raise ValueError(
+                f"experiment {other['id']} already judged this same code on these same prices,"
+                " and its result stands"
+            )
+    look = memory.looks(found["test"]["first"], found["test"]["last"], code) + 1
+    trades = _trades(strategy, cut, last, data, instruments)
+    test = measure(trades, candles, cut, last, load_limits().max_stake)
+    test |= {"bar": bar(trades["profit_abs"], look), "chance": memory.chance(look)}
+    return memory.judge(number, test, verdict(found["train"], test))
+
+
+def _prepared(strategy: str, data: Path | None) -> tuple[dict[str, DataFrame], tuple, str, str]:
+    """The candles that count, the three dates that divide them, and the marks of the code and the prices."""
+    candles = local_candles(data)
     first, cut, last = periods(candles)
     # Older candles lie beyond a hole and must not colour the market conditions either.
     candles = {
@@ -138,23 +216,20 @@ def run(
         for pair, frame in candles.items()
     }
     strategy_file = safety.DEFAULT_CONFIG.parent / "strategies" / f"{strategy}.py"
-    results = []
+    return candles, (first, cut, last), version(strategy_file), fingerprint(candles)
+
+
+def _trades(strategy: str, start: Timestamp, end: Timestamp, data: Path | None, instruments: Path) -> DataFrame:
+    """The simulated trades of one period, decided on nothing outside it."""
+    # Freqtrade reads "from this second up to that second".
+    window = f"{int(start.timestamp())}-{int((end + HOUR).timestamp())}"
+    options = ["--strategy", strategy, "--timerange", window, "--export", "none", "--cache", "none"]
+    options += ["--datadir", str(data)] if data else []
     journal.label = "experiment"
     try:
-        for start, end in ((first, cut - HOUR), (cut, last)):
-            # Freqtrade reads "from this second up to that second".
-            window = f"{int(start.timestamp())}-{int((end + HOUR).timestamp())}"
-            options = ["--strategy", strategy, "--timerange", window, "--export", "none", "--cache", "none"]
-            options += ["--datadir", str(data)] if data else []
-            done = backtest.run(options, instruments)
-            trades = done.all_bt_content[strategy]["results"]
-            results.append(measure(trades, candles, start, end, limits.max_stake))
+        return backtest.run(options, instruments).all_bt_content[strategy]["results"]
     finally:
         journal.label = None
-    train, test = results
-    return memory.record(
-        strategy, version(strategy_file), fingerprint(candles), change, train, test, verdict(train, test), parent
-    )
 
 
 def local_candles(data: Path | None = None) -> dict[str, DataFrame]:
@@ -182,6 +257,15 @@ WORDS = {
     "inconsistent": "INCONSISTENT: it gained on the test period but lost on the one before.",
     "may_be_chance": "MAY BE CHANCE: it gained on both periods, but the average trade on the test period"
     " cannot be told apart from zero.",
+    "few_studied": f"NOT ENOUGH EVIDENCE: fewer than {MIN_TRADES} trades on the period it could study."
+    " The kept-aside period stays closed for it.",
+    "fails_studied": "FAILS: it lost on the period it could study. The kept-aside period stays closed for it.",
+    "looks_ahead": "LOOKS AHEAD: it gained on the period it could study, but it reads candles it could not"
+    " have had yet. The kept-aside period stays closed for it.",
+    "unchecked": "NOT CHECKED: it gained on the period it could study, but it trades too rarely in the newest"
+    " months to check that it does not look ahead. The kept-aside period stays closed for it.",
+    "may_look": "MAY BE JUDGED: it gained on the period it could study and does not look ahead. That proves"
+    " nothing yet. The kept-aside period decides, and it is opened for an idea once.",
     "candidate": "CANDIDATE for paper trading: it gained on both periods, beyond what chance explains."
     " This is not proof of profit.",
 }
@@ -194,6 +278,9 @@ def report(found: dict, before: dict | None = None) -> str:
     ]
     for name in ("train", "test"):
         part = found[name]
+        if "trades" not in part:
+            lines.append(f"  {name:5} {part['first'][:10]} to {part['last'][:10]}: kept aside and still closed")
+            continue
         lines.append(
             f"  {name:5} {part['first'][:10]} to {part['last'][:10]}: {part['trades']} trades,"
             f" {part['wins']} won, {part['profit']:+.2f} USDT, worst drop {part['drawdown']:.2f},"
@@ -224,16 +311,27 @@ def report(found: dict, before: dict | None = None) -> str:
                 f"   (the market was like this {share:.0%} of the time)"
             )
     lines.append("  " + WORDS[found["verdict"]])
-    if found["test_uses"]:
+    if "chance" in found["test"]:
+        lines.append(
+            f"  This was look number {found['test_uses'] + 1} at the kept-aside period: luck was given"
+            f" {found['test']['chance']:.2%} of room, where the first look gets {memory.chance(1):.2%}."
+            + (
+                f" With that little room an average trade is worth at least {found['test']['bar']:+.2f} USDT."
+                if found["test"]["bar"] is not None
+                else ""
+            )
+        )
+    elif found["test_uses"]:
         lines.append(
             f"  This test period had already judged {found['test_uses']} other versions."
             " The more often it is used to choose between ideas, the less a good result on it means."
         )
     if before and before["data"] == found["data"]:
+        name = "test" if memory.judged(found) and memory.judged(before) else "train"
         lines.append(
-            f"  Against experiment {before['id']} on the test period:"
-            f" {found['test']['profit'] - before['test']['profit']:+.2f} USDT,"
-            f" {found['test']['trades'] - before['test']['trades']:+d} trades."
+            f"  Against experiment {before['id']} on the {name} period:"
+            f" {found[name]['profit'] - before[name]['profit']:+.2f} USDT,"
+            f" {found[name]['trades'] - before[name]['trades']:+d} trades."
         )
     elif before:
         lines.append(
@@ -243,23 +341,38 @@ def report(found: dict, before: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def ahead(found: dict) -> str:
+    """What opening the kept-aside period for a studied idea would take."""
+    look = memory.looks(found["test"]["first"], found["test"]["last"], found["version"]) + 1
+    return (
+        f"  To open the kept-aside period for it:  scripts\\evaluate.ps1 --judge {found['id']}\n"
+        f"  It would be look number {look} at that period, with {memory.chance(look):.2%} of room for luck"
+        f" (the first look gets {memory.chance(1):.2%}). The result cannot be taken back or measured again."
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--strategy", default="AgentStrategy")
     parser.add_argument("--change", default="unchanged", help="what is different from the parent, and why")
     parser.add_argument("--parent", type=int, help="number of the experiment this one changes")
     parser.add_argument("--list", action="store_true", help="show the experiments so far and run nothing")
+    parser.add_argument(
+        "--judge", type=int, metavar="NUMBER", help="open the kept-aside period, once, for an experiment that earned it"
+    )
     wanted = parser.parse_args()
     if wanted.list:
         for found in memory.experiments().values():
             print(report(found), end="\n\n")
         return 0
     try:
-        found = run(wanted.strategy, wanted.change, wanted.parent)
+        found = judge(wanted.judge) if wanted.judge else run(wanted.strategy, wanted.change, wanted.parent)
     except (FileNotFoundError, ValueError, FreqtradeException) as error:
         print(f"STOPPED: {error}")
         return 1
     print(report(found, memory.experiments().get(found["parent"])))
+    if found["verdict"] == "may_look":
+        print(ahead(found))
     print("\n".join(unused(local_candles())))
     return 0
 

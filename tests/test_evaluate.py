@@ -94,6 +94,19 @@ def test_the_range_of_an_average_trade_is_only_given_for_enough_trades():
     assert evaluate.interval(pd.Series([2.0] * 40)) == [2.0, 2.0]
 
 
+def test_every_further_look_leaves_luck_less_room():
+    # The first look has the usual room; all the looks there could ever be share what is allowed.
+    assert memory.chance(1) == memory.ALLOWED / 2
+    assert memory.ALLOWED * 0.999 < sum(memory.chance(look) for look in range(1, 5000)) <= memory.ALLOWED
+    random = np.random.default_rng(5)
+    noisy = pd.Series(random.normal(0.3, 1.0, 60))
+    bars = [evaluate.bar(noisy, look) for look in (1, 2, 3, 10)]
+    assert bars[0] == evaluate.interval(noisy)[0] and bars == sorted(bars, reverse=True) and bars[0] > bars[3]
+    # What the textbook gives when luck gets 5% / (10 x 11) of room: 3.32 standard errors below the mean.
+    assert bars[3] == pytest.approx(noisy.mean() - 3.32 * noisy.std() / np.sqrt(60), abs=0.04)
+    assert evaluate.bar(noisy.iloc[:29], 1) is None
+
+
 def many(profits):
     dates = pd.date_range("2026-01-20", periods=len(profits), freq="5h", tz="UTC")
     return pd.DataFrame(
@@ -143,7 +156,7 @@ def test_prices_have_a_fingerprint_that_any_changed_number_changes():
 
 
 @pytest.mark.parametrize(
-    ("train", "test", "trades", "low", "expected"),
+    ("train", "test", "trades", "bar", "expected"),
     [
         (5, 5, 30, 0.01, "candidate"),
         (5, 5, 30, 0.0, "may_be_chance"),
@@ -155,25 +168,38 @@ def test_prices_have_a_fingerprint_that_any_changed_number_changes():
         (-5, 5, 30, 0.01, "inconsistent"),
     ],
 )
-def test_the_verdict_needs_enough_trades_and_a_gain_beyond_chance(train, test, trades, low, expected):
-    kept = {"profit": test, "trades": trades, "interval": None if low is None else [low, low + 1]}
-    assert evaluate.verdict({"profit": train}, kept) == expected
+def test_the_verdict_needs_enough_trades_and_a_gain_beyond_chance(train, test, trades, bar, expected):
+    assert evaluate.verdict({"profit": train}, {"profit": test, "trades": trades, "bar": bar}) == expected
 
 
-def part(first="2026-01-01", profit=1.0):
-    return {"first": first, "last": "2026-02-01", "profit": profit, "trades": 40}
+@pytest.mark.parametrize(
+    ("profit", "trades", "expected"),
+    [(5, 30, "may_look"), (5, 29, "few_studied"), (0, 30, "fails_studied"), (-5, 300, "fails_studied")],
+)
+def test_only_a_gain_on_enough_studied_trades_earns_a_look(profit, trades, expected):
+    assert evaluate.studied({"profit": profit, "trades": trades}) == expected
 
 
-def test_memory_counts_how_many_other_versions_a_test_period_has_judged():
-    one = memory.record("S", "v1", "d1", "first idea", part(), part(), "candidate")
-    two = memory.record("S", "v2", "d1", "second idea", part(), part(), "fails", parent=one["id"])
-    other = memory.record("S", "v2", "d2", "new data", part(), part("2026-03-01"), "fails")
-    again = memory.record("S", "v2", "d1", "the second idea once more", part(), part(), "fails")
-    third = memory.record("S", "v3", "d1", "third idea", part(), part(), "fails")
-    # Measuring the same code twice is not a second look; a new idea is.
-    assert [e["test_uses"] for e in (one, two, other, again, third)] == [0, 1, 0, 1, 2]
-    assert list(memory.experiments()) == [1, 2, 3, 4, 5] and memory.experiments()[2]["parent"] == 1
-    assert memory.experiments()[1]["test"]["profit"] == 1.0 and (one["data"], other["data"]) == ("d1", "d2")
+def part(first="2026-01-01", profit=1.0, last="2026-02-01"):
+    return {"first": first, "last": last, "profit": profit, "trades": 40}
+
+
+def test_memory_counts_the_other_versions_a_kept_aside_period_has_judged():
+    def tried(version, first="2026-03-01", last="2026-04-01", judged=True):
+        made = memory.record("S", version, "d1", "an idea", part(), {"first": first, "last": last}, "may_look")
+        return memory.judge(made["id"], part(first, last=last), "fails") if judged else made
+
+    one, two, again = tried("v1"), tried("v2"), tried("v2")
+    closed = tried("v9", judged=False)
+    partly, elsewhere = tried("v3", "2026-03-20", "2026-05-01"), tried("v4", "2026-06-01", "2026-07-01")
+    # The same code again is not a second look. A period that shares days with this one was a look at it.
+    assert [e["test_uses"] for e in (one, two, again, partly, elsewhere)] == [0, 1, 1, 2, 0]
+    assert closed["test"] == {"first": "2026-03-01", "last": "2026-04-01"} and not memory.judged(closed)
+    assert memory.looks("2026-03-01", "2026-04-01") == 3 and memory.looks("2026-03-01", "2026-04-01", "v3") == 2
+    assert list(memory.experiments()) == [1, 2, 3, 4, 5, 6] and memory.experiments()[1]["test"]["profit"] == 1.0
+    with pytest.raises(ValueError, match="already been judged"):
+        memory.judge(one["id"], part(profit=99.0), "candidate")
+    assert memory.experiments()[1]["verdict"] == "fails" and memory.experiments()[1]["test"]["profit"] == 1.0
 
 
 def test_a_journal_from_before_fingerprints_still_opens():
@@ -213,37 +239,176 @@ def test_the_report_gives_the_range_and_compares_only_on_the_same_prices():
     assert "MAY BE CHANCE" in evaluate.report(found | {"verdict": "may_be_chance"})
 
 
-def test_a_real_run_keeps_the_periods_apart_and_is_remembered(tmp_path, instruments):  # noqa: F811
-    data = tmp_path / "okx"
-    data.mkdir()
+def stored(folder):
+    folder.mkdir()
     for pair in ("BTC/USDT", "ETH/USDT"):
-        get_datahandler(data, "feather").ohlcv_store(pair, "1h", noisy_candles(), CandleType.SPOT)
-    with pytest.raises(ValueError, match="no experiment 7"):
-        evaluate.run("AgentStrategy", "x", 7, data=data, instruments=instruments)
+        get_datahandler(folder, "feather").ohlcv_store(pair, "1h", noisy_candles(), CandleType.SPOT)
+    return folder
 
-    found = evaluate.run("AgentStrategy", "first look", data=data, instruments=instruments)
-    assert found == memory.experiments()[1] and journal.label is None
-    train, test = found["train"], found["test"]
-    assert train["trades"] > 0 and test["trades"] > 0 and train["last"] < test["first"]
-    assert found["verdict"] == "too_few_trades" and "NOT ENOUGH EVIDENCE" in evaluate.report(found)
 
+def allow(number):
+    """Lets an idea through the gate by hand, where a test needs the step after it."""
     db = sqlite3.connect(journal.JOURNAL)
-    runs = db.execute("SELECT run, min(candle), max(candle), sum(approved) FROM decisions GROUP BY run").fetchall()
-    assert [name.split()[0] for name, *_ in runs] == ["experiment", "experiment"]
-    (_, _, last_seen, bought), (_, first_kept, _, kept) = sorted(runs, key=lambda row: row[1])
-    # Nothing in the first run was decided on a candle of the period kept aside, and the reverse.
-    assert last_seen < test["first"] <= first_kept
-    assert (bought, kept) == (train["trades"], test["trades"])
+    db.execute("UPDATE experiments SET verdict='may_look' WHERE id=?", (number,))
+    db.commit()
+    db.close()
 
-    again = evaluate.run("AgentStrategy", "same again", found["id"], data=data, instruments=instruments)
-    assert again["test_uses"] == 0 and again["version"] == found["version"]
-    assert again["test"] == test and "Against experiment 1" in evaluate.report(again, found)
-    assert len(found["data"]) == 12 and again["data"] == found["data"]
+
+def test_a_real_run_keeps_the_periods_apart_and_is_remembered(tmp_path, instruments):  # noqa: F811
+    where = {"data": stored(tmp_path / "okx"), "instruments": instruments}
+    with pytest.raises(ValueError, match="no experiment 7"):
+        evaluate.run("AgentStrategy", "x", 7, **where)
+
+    found = evaluate.run("AgentStrategy", "first look", **where)
+    assert found == memory.experiments()[1] and journal.label is None
+    train, kept = found["train"], found["test"]
+    assert train["trades"] > 0 and set(kept) == {"first", "last"} and train["last"] < kept["first"]
+    assert found["verdict"] == "few_studied" and "kept aside and still closed" in evaluate.report(found)
+    with pytest.raises(ValueError, match="has not earned a look"):
+        evaluate.judge(1, **where)
+
+    def runs():
+        db = sqlite3.connect(journal.JOURNAL)
+        rows = db.execute("SELECT run, min(candle), max(candle), sum(approved) FROM decisions GROUP BY run").fetchall()
+        db.close()
+        return sorted(rows, key=lambda row: row[1])
+
+    # Studying decided nothing on a candle of the period kept aside.
+    ((name, _, last_seen, bought),) = runs()
+    assert name.split()[0] == "experiment" and last_seen < kept["first"] and bought == train["trades"]
+
+    again = evaluate.run("AgentStrategy", "same again", 1, **where)
+    assert (again["version"], again["data"], again["train"]) == (found["version"], found["data"], train)
+    assert len(found["data"]) == 12 and "Against experiment 1 on the train period: +0.00 USDT, +0 trades" in (
+        evaluate.report(again, found)
+    )
+
+    allow(1)
+    judged = evaluate.judge(1, **where)
+    test = judged["test"]
+    assert judged == memory.experiments()[1] and journal.label is None and judged["train"] == train
+    assert test["trades"] > 0 and (test["first"], test["last"]) == (kept["first"], kept["last"])
+    assert judged["verdict"] == "too_few_trades" and (test["bar"], test["chance"], judged["test_uses"]) == (None, 0.025, 0)
+    assert "This was look number 1 at the kept-aside period" in evaluate.report(judged)
+    # Nothing in the judging run was decided on a candle of the studied period.
+    first_kept, kept_trades = runs()[-1][1], runs()[-1][3]
+    assert len(runs()) == 3 and train["last"] < kept["first"] <= first_kept and kept_trades == test["trades"]
+    with pytest.raises(ValueError, match="experiment 1 has already been judged"):
+        evaluate.judge(1, **where)
+    allow(2)
+    with pytest.raises(ValueError, match="experiment 1 already judged this same code on these same prices"):
+        evaluate.judge(2, **where)
+    assert len(runs()) == 3 and memory.experiments()[1] == judged
 
     # One changed price in the files is another set of prices, and is not compared with the old result.
-    handler = get_datahandler(data, "feather")
+    handler = get_datahandler(where["data"], "feather")
     moved = handler.ohlcv_load("ETH/USDT", "1h", CandleType.SPOT)
     moved.loc[len(moved) - 5, "volume"] += 1.0
     handler.ohlcv_store("ETH/USDT", "1h", moved, CandleType.SPOT)
-    later = evaluate.run("AgentStrategy", "after a correction", found["id"], data=data, instruments=instruments)
-    assert later["data"] != found["data"] and "cannot be compared" in evaluate.report(later, found)
+    later = evaluate.run("AgentStrategy", "after a correction", 1, **where)
+    assert later["data"] != found["data"] and "cannot be compared" in evaluate.report(later, judged)
+
+
+@pytest.fixture
+def desk(tmp_path, instruments, monkeypatch):  # noqa: F811
+    """Real candles and a real journal. The slow simulation is replaced by trades the test hands in."""
+    plan = {"trades": [], "asked": [], "version": "v1", "enough": [True], "looks_ahead": False, "checked": []}
+
+    def trades(strategy, start, end, *_):
+        plan["asked"].append((start.isoformat(), end.isoformat()))
+        return many(plan["trades"].pop(0))
+
+    def check(strategy, days, **_):
+        plan["checked"].append(days)
+        return {"enough": plan["enough"].pop(0), "looks_ahead": plan["looks_ahead"]}
+
+    monkeypatch.setattr(evaluate, "_trades", trades)
+    monkeypatch.setattr(evaluate, "version", lambda _: plan["version"])
+    monkeypatch.setattr(evaluate.lookahead, "check", check)
+    return plan, {"data": stored(tmp_path / "okx"), "instruments": instruments}
+
+
+GAIN, LOSS = [1.0] * 40, [-1.0] * 40
+
+
+def test_the_kept_aside_period_stays_closed_until_an_idea_earns_it(desk):
+    plan, where = desk
+    for trades, enough, ahead, expected in (
+        (LOSS, [], False, "fails_studied"),
+        ([5.0] * 10, [], False, "few_studied"),
+        (GAIN, [True], True, "looks_ahead"),
+        (GAIN, [False, False], False, "unchecked"),
+        (GAIN, [True], False, "may_look"),
+    ):
+        plan |= {"trades": [trades], "enough": list(enough), "looks_ahead": ahead, "asked": [], "checked": []}
+        found = evaluate.run("AgentStrategy", "an idea", **where)
+        assert found["verdict"] == expected and set(found["test"]) == {"first", "last"}
+        # One simulation, on the studied period, and the look-ahead check only for an idea that gained.
+        assert plan["asked"] == [(found["train"]["first"], found["train"]["last"])]
+        assert len(plan["checked"]) == len(enough)
+        if expected == "unchecked":
+            # Too few trades in the newest days: the whole kept-aside period is tried before giving up.
+            kept = pd.Timestamp(found["test"]["last"]) - pd.Timestamp(found["test"]["first"])
+            assert plan["checked"] == [evaluate.lookahead.DAYS, kept.days]
+        if expected != "may_look":
+            with pytest.raises(ValueError, match="has not earned a look"):
+                evaluate.judge(found["id"], **where)
+    assert "MAY BE JUDGED" in evaluate.report(found)
+    told = evaluate.ahead(found)
+    assert "evaluate.ps1 --judge 5" in told and "look number 1 at that period, with 2.50% of room" in told
+
+
+def test_an_idea_is_judged_once_on_the_code_and_prices_it_was_studied_on(desk):
+    plan, where = desk
+    plan["trades"] = [GAIN, GAIN]
+    found = evaluate.run("AgentStrategy", "an idea", **where)
+    judged = evaluate.judge(found["id"], **where)
+    assert judged["verdict"] == "candidate" and (judged["test_uses"], judged["test"]["bar"]) == (0, 1.0)
+    assert plan["asked"][1] == (found["test"]["first"], found["test"]["last"])
+    assert judged["train"] == found["train"] and "CANDIDATE for paper trading" in evaluate.report(judged)
+
+    # After the study the code changes: what would be judged is no longer what was studied.
+    plan |= {"version": "v2", "trades": [GAIN], "enough": [True]}
+    studied = evaluate.run("AgentStrategy", "a change", found["id"], **where)
+    plan["version"] = "v3"
+    with pytest.raises(ValueError, match="changed after experiment 2 studied them"):
+        evaluate.judge(studied["id"], **where)
+    # After the study a price changes.
+    plan["version"] = "v2"
+    handler = get_datahandler(where["data"], "feather")
+    moved = handler.ohlcv_load("BTC/USDT", "1h", CandleType.SPOT)
+    moved.loc[len(moved) - 5, "close"] += 0.5
+    handler.ohlcv_store("BTC/USDT", "1h", moved, CandleType.SPOT)
+    with pytest.raises(ValueError, match="the prices changed after experiment 2"):
+        evaluate.judge(studied["id"], **where)
+    with pytest.raises(ValueError, match="no experiment 9"):
+        evaluate.judge(9, **where)
+    # None of the refusals simulated anything or wrote anything.
+    assert len(plan["asked"]) == 3 and memory.experiments()[2] == studied and plan["trades"] == []
+
+
+def test_the_same_result_counts_for_less_after_other_ideas_were_judged(desk):
+    plan, where = desk
+    random = np.random.default_rng(11)
+    thin = random.normal(0, 1.0, 60)
+    thin = list(thin - thin.mean() + 0.31)  # a gain that clears the usual range by little
+    judged = []
+    for number in range(1, 6):
+        plan |= {"version": f"v{number}", "trades": [GAIN, thin], "enough": [True]}
+        found = evaluate.run("AgentStrategy", f"idea {number}", **where)
+        judged.append(evaluate.judge(found["id"], **where))
+    first, fifth = judged[0], judged[4]
+    assert [found["test_uses"] for found in judged] == [0, 1, 2, 3, 4]
+    assert {key: first["test"][key] for key in ("trades", "profit", "interval")} == {
+        key: fifth["test"][key] for key in ("trades", "profit", "interval")
+    }
+    # The same trades: a candidate at the first look, no more than chance at the fifth.
+    assert (first["verdict"], fifth["verdict"]) == ("candidate", "may_be_chance")
+    assert first["test"]["bar"] == first["test"]["interval"][0] > 0 > fifth["test"]["bar"]
+    assert fifth["test"]["chance"] == pytest.approx(0.05 / 30)
+    told = evaluate.report(fifth)
+    assert "This was look number 5 at the kept-aside period: luck was given 0.17% of room" in told
+    assert f"worth at least {fifth['test']['bar']:+.2f} USDT" in told and "MAY BE CHANCE" in told
+    # A sixth idea is told what its look would cost before it is opened.
+    plan |= {"version": "v6", "trades": [GAIN], "enough": [True]}
+    assert "look number 6 at that period, with 0.12% of room" in evaluate.ahead(evaluate.run("AgentStrategy", "idea 6", **where))

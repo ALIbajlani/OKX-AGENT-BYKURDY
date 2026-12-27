@@ -99,12 +99,16 @@ def test_state_shows_the_switch_incidents_experiments_and_local_limits(filled):
     for number in range(4):
         journal.incident("safety", f"refusal {number}")
     part = {"first": "2026-01-01", "last": "2026-02-01", "profit": 1.0, "trades": 40}
-    memory.record("S", "v1", "d1", "an idea", part, part, "candidate")
+    memory.judge(memory.record("S", "v1", "d1", "an idea", part, part, "may_look")["id"], part, "candidate")
+    memory.record("S", "v2", "d1", "another idea", part, part, "may_look")
     risk.LOCAL.write_text('{"max_stake": 20}')
     busy = page.get("/api/state").json()
     assert "a test" in busy["halted"] and busy["incidents"]["count"] == 4
     assert [x["what"] for x in busy["incidents"]["recent"]] == ["refusal 3", "refusal 2", "refusal 1"]
     assert busy["experiments"][0]["test"]["trades"] == 40 and busy["limits"]["max_stake"] == 20
+    # The second idea is still closed. Opening it would be the second look at that period.
+    assert busy["experiments"][1]["test"] == {"first": "2026-01-01", "last": "2026-02-01"}
+    assert busy["look"] == {"number": 2, "chance": memory.chance(2)} and quiet["look"] is None
 
     risk.LOCAL.write_text('{"max_stake": 5000}')
     refused = page.get("/api/state").json()
