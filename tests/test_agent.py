@@ -20,8 +20,11 @@ NOW = datetime(2026, 1, 10, 12, tzinfo=UTC)
 BUY = Proposal("BTC/USDT", NOW - timedelta(hours=1), "buy", 0.8, "test")
 
 
-def judge(proposal=BUY, stake=50.0, open_pairs=(), closed=()):
-    return review(proposal, stake, NOW, list(open_pairs), list(closed))
+def judge(proposal=BUY, stake=50.0, open_pairs=(), closed=(), exposure=0.0, complete=True, halted=False):
+    return review(
+        proposal, stake, NOW, list(open_pairs), list(closed),
+        exposure=exposure, complete=complete, halted=halted,
+    )  # fmt: skip
 
 
 def loss(profit, hours_ago, pair="ETH/USDT"):
@@ -31,6 +34,7 @@ def loss(profit, hours_ago, pair="ETH/USDT"):
 def test_a_normal_purchase_is_approved():
     assert judge().approved
     assert judge(closed=[loss(-9.9, 1), loss(-1, 13, "BTC/USDT")]).approved
+    assert judge(exposure=50.0, open_pairs=["ETH/USDT"]).approved
 
 
 @pytest.mark.parametrize(
@@ -50,6 +54,13 @@ def test_a_normal_purchase_is_approved():
         ({"closed": [loss(-6, 1), loss(-4, 2)]}, "daily loss"),
         ({"closed": [loss(20, 90), loss(-50, 80)]}, "drawdown"),
         ({"closed": [loss(-1, 11, "BTC/USDT")]}, "cooling down"),
+        ({"halted": True}, "switched off"),
+        ({"halted": None}, "switched off"),
+        ({"complete": False}, "gaps"),
+        ({"complete": None}, "gaps"),
+        ({"exposure": 50.2}, "exposure"),
+        ({"exposure": float("nan")}, "exposure"),
+        ({"exposure": -1}, "exposure"),
     ],
 )
 def test_each_rule_refuses(case, reason):
@@ -80,7 +91,6 @@ def noisy_candles():
 
 @pytest.fixture
 def run_agent(tmp_path, instruments, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(journal, "JOURNAL", tmp_path / "decisions.sqlite")
     data = tmp_path / "okx"
     data.mkdir()
     for pair in ("BTC/USDT", "ETH/USDT"):

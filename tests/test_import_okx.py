@@ -55,7 +55,7 @@ def test_the_same_file_twice_is_harmless(tmp_path):
         (HEADER + minute(0) + minute(0, 500.0) + minute(1), "disagree"),
         (HEADER + minute(0).replace("101.0", "50.0") + minute(1), "impossible"),
         (HEADER + minute(0).replace("00000,1\n", "00,1\n"), "milliseconds"),
-        ("instrument_name,trade_id,side,price,size,created_time\nBTC-USDT,1,buy,1,1,1\n", "no column"),
+        ("instrument_name,open,high,low,vol,open_time\nBTC-USDT,1,1,1,1,1\n", "no column"),
     ],
 )
 def test_bad_files_are_refused(tmp_path, text, message):
@@ -64,6 +64,32 @@ def test_bad_files_are_refused(tmp_path, text, message):
         import_folder(tmp_path, tmp_path / "okx")
 
 
-def test_an_empty_folder_is_an_error(tmp_path):
-    with pytest.raises(FileNotFoundError):
+OTHER = {
+    "BTC-USDT-trades-2026-07.csv": "instrument_name,trade_id,side,price,size,created_time,source\n"
+    "BTC-USDT,1,buy,1,1,1782835200041,0\n",
+    "allswap-fundingrates-2026-12-19.csv": "instrument_name,funding_rate,funding_time\n"
+    "BTC-USDT-SWAP,0.00005,1797609600000\n",
+    "BTC-USDT-L2orderbook-5000lv-2026-12-18.data": '{"instId":"BTC-USDT","action":"snapshot"}\n',
+}
+
+
+def test_other_okx_downloads_are_ignored_and_named(tmp_path):
+    raw, skipped = tmp_path / "raw", []
+    write(raw, "a.csv", [minute(n) for n in range(60)])
+    for name, text in OTHER.items():
+        (raw / name).write_text(text)
+    with zipfile.ZipFile(raw / "trades.zip", "w") as archive:
+        archive.writestr("t.csv", OTHER["BTC-USDT-trades-2026-07.csv"])
+    result = import_folder(raw, tmp_path / "okx", skipped)
+    assert list(result) == ["BTC/USDT"] and len(result["BTC/USDT"]) == 1
+    assert sorted(skipped) == [
+        "BTC-USDT-trades-2026-07.csv", "allswap-fundingrates-2026-12-19.csv", "trades.zip/t.csv",
+    ]  # fmt: skip
+
+
+def test_a_folder_without_candles_is_an_error_that_names_what_it_found(tmp_path):
+    with pytest.raises(FileNotFoundError, match="No candle files"):
+        import_folder(tmp_path, tmp_path / "okx")
+    (tmp_path / "trades.csv").write_text(OTHER["BTC-USDT-trades-2026-07.csv"])
+    with pytest.raises(FileNotFoundError, match="1 files there are not candles, such as trades.csv"):
         import_folder(tmp_path, tmp_path / "okx")

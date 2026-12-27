@@ -74,6 +74,13 @@ def main() -> int:
         return 1
     for reason in found:
         print(f"REFUSED: {reason}")
+    if found:
+        try:
+            from okx_agent import journal  # here, so that the check itself needs nothing else
+
+            journal.incident("safety", "; ".join(found))
+        except Exception as error:
+            print(f"The refusal could not be recorded: {error}")
     if not found:
         print("SAFE: OKX spot, dry_run=true, no credentials")
     return 1 if found else 0

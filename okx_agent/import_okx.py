@@ -1,18 +1,19 @@
 """Turns OKX candle files (.csv or .zip) in user_data/data/okx_raw into Freqtrade data.
 
 Every run rebuilds the 1h candles from all raw files, which are never changed.
+Other OKX downloads in the folder (trades, order books, funding rates) are left alone.
 """
 
 import sys
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pandas as pd
 from freqtrade.data.history import get_datahandler
 from freqtrade.enums import CandleType
 
-from okx_agent.market_data import OKX_DATA
+from okx_agent.market_data import OKX_DATA, gaps
 
 
 RAW = OKX_DATA.parent / "okx_raw"
@@ -27,16 +28,34 @@ COLUMNS = {
 } | {name: (name,) for name in PRICES}
 
 
-def _csv_files(folder: Path) -> Iterator[tuple[str, pd.DataFrame]]:
+def _candles(opened: Callable) -> pd.DataFrame | None:
+    """None for a file with no price column of a candle. Only its header is read: it can be a gigabyte."""
+    with opened() as file:
+        header = pd.read_csv(file, encoding="utf-8-sig", nrows=0).columns
+    if not set(PRICES) & set(header):
+        return None
+    with opened() as file:
+        return pd.read_csv(file, encoding="utf-8-sig")
+
+
+def _csv_files(folder: Path, skipped: list[str]) -> Iterator[tuple[str, pd.DataFrame]]:
     for path in sorted(folder.rglob("*")):
         if path.suffix.lower() == ".csv":
-            yield path.name, pd.read_csv(path, encoding="utf-8-sig")
+            found = [(path.name, _candles(lambda: path.open("rb")))]
         elif path.suffix.lower() == ".zip":
             with zipfile.ZipFile(path) as archive:
-                for member in archive.namelist():
-                    if member.lower().endswith(".csv"):
-                        with archive.open(member) as file:
-                            yield f"{path.name}/{member}", pd.read_csv(file, encoding="utf-8-sig")
+                found = [
+                    (f"{path.name}/{member}", _candles(lambda: archive.open(member)))
+                    for member in archive.namelist()
+                    if member.lower().endswith(".csv")
+                ]
+        else:
+            continue
+        for name, frame in found:
+            if frame is None:
+                skipped.append(name)
+            else:
+                yield name, frame
 
 
 def _normalise(name: str, raw: pd.DataFrame) -> pd.DataFrame:
@@ -76,10 +95,15 @@ def _hourly(instrument: str, frame: pd.DataFrame) -> pd.DataFrame:
     return result[hours.size() == HOUR // step].astype(float).reset_index()
 
 
-def import_folder(raw: Path = RAW, target: Path = OKX_DATA) -> dict[str, pd.DataFrame]:
-    frames = [_normalise(name, frame) for name, frame in _csv_files(raw)]
+def import_folder(
+    raw: Path = RAW, target: Path = OKX_DATA, skipped: list[str] | None = None
+) -> dict[str, pd.DataFrame]:
+    """`skipped` receives the names of the files that are not candles."""
+    skipped = [] if skipped is None else skipped
+    frames = [_normalise(name, frame) for name, frame in _csv_files(raw, skipped)]
     if not frames:
-        raise FileNotFoundError(f"No .csv or .zip files in {raw}")
+        other = f" {len(skipped)} files there are not candles, such as {skipped[0]}." if skipped else ""
+        raise FileNotFoundError(f"No candle files (.csv or .zip) in {raw}.{other}")
     everything = pd.concat(frames)
     result = {
         str(instrument).replace("-", "/"): _hourly(str(instrument), group)
@@ -93,8 +117,9 @@ def import_folder(raw: Path = RAW, target: Path = OKX_DATA) -> dict[str, pd.Data
 
 
 def main() -> int:
+    skipped: list[str] = []
     try:
-        result = import_folder()
+        result = import_folder(skipped=skipped)
     except (FileNotFoundError, ValueError) as error:
         print(f"STOPPED: {error}")
         return 1
@@ -102,6 +127,10 @@ def main() -> int:
         first, last = candles["date"].iloc[0], candles["date"].iloc[-1]
         missing = (last - first) // HOUR + 1 - len(candles)
         print(f"{pair}: {len(candles)} hours, {first:%Y-%m-%d} to {last:%Y-%m-%d}, {missing} missing")
+        for start, end in gaps(candles):
+            print(f"    no candles from {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC")
+    if skipped:
+        print(f"Ignored {len(skipped)} files that are not candles, such as {skipped[0]}")
     return 0
 
 

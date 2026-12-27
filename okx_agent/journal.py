@@ -4,7 +4,7 @@ import json
 import sqlite3
 import sys
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from okx_agent.analyst import Proposal
@@ -12,6 +12,7 @@ from okx_agent.risk import Verdict
 
 
 JOURNAL = Path(__file__).parent.parent / "user_data" / "decisions.sqlite"
+label: str | None = None  # names the runs of an experiment, so they are told apart from plain backtests
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY,
@@ -35,6 +36,24 @@ CREATE TABLE IF NOT EXISTS runs (
     first TEXT NOT NULL,         -- when the run could first trade
     last TEXT                    -- the last candle, empty while the run is live
 );
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY,
+    time TEXT NOT NULL,
+    source TEXT NOT NULL,        -- the safeguard that had to act
+    what TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS experiments (
+    id INTEGER PRIMARY KEY,
+    created TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    version TEXT NOT NULL,       -- fingerprint of the code that decided
+    parent INTEGER,              -- the experiment this one changes, if any
+    change TEXT NOT NULL,        -- what is different and why, in words
+    train TEXT NOT NULL,         -- JSON: the period that could be studied, and the results on it
+    test TEXT NOT NULL,          -- JSON: the same for the period that was kept aside
+    test_uses INTEGER NOT NULL,  -- how many earlier experiments had already looked at that test period
+    verdict TEXT NOT NULL
+);
 """
 
 
@@ -44,6 +63,18 @@ def connect(path: Path) -> sqlite3.Connection:
     if "closed" not in [column[1] for column in db.execute("PRAGMA table_info(decisions)")]:
         db.execute("ALTER TABLE decisions ADD COLUMN closed TEXT")
     return db
+
+
+def incident(source: str, what: str) -> None:
+    """Something tried to get past a limit, or a safeguard failed and refused."""
+    db = connect(JOURNAL)
+    try:
+        db.execute(
+            "INSERT INTO incidents (time, source, what) VALUES (?,?,?)",
+            (datetime.now(UTC).isoformat(timespec="seconds"), source, what[:500]),
+        )
+    finally:
+        db.close()
 
 
 class Journal:

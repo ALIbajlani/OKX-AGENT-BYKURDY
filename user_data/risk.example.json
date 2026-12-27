@@ -1,0 +1,11 @@
+{
+    "max_stake": 25,
+    "max_open_trades": 1,
+    "max_exposure": 25,
+    "min_confidence": 1,
+    "stop_loss": 0.03,
+    "max_daily_loss": 5,
+    "max_drawdown": 25,
+    "cooldown_hours": 24,
+    "pairs": ["BTC/USDT"]
+}

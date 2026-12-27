@@ -4,10 +4,29 @@ from pathlib import Path
 from typing import Protocol
 
 from freqtrade.data.history import load_pair_history
-from pandas import DataFrame
+from pandas import DataFrame, Timedelta, Timestamp
 
 
 OKX_DATA = Path(__file__).parent.parent / "user_data" / "data" / "okx"
+
+
+HOUR = Timedelta(hours=1)
+
+
+def gaps(candles: DataFrame) -> list[tuple[Timestamp, Timestamp]]:
+    """First and last missing hour of every hole in 1h candles."""
+    dates = candles["date"]
+    after = dates[dates.diff() > HOUR]
+    return [(dates[row - 1] + HOUR, late - HOUR) for row, late in after.items()]
+
+
+def unbroken(frames: list[DataFrame]) -> tuple[Timestamp, Timestamp]:
+    """The newest stretch of hours that every pair has without a hole."""
+    starts = [(gaps(frame) or [(None, frame["date"].iloc[0] - HOUR)])[-1][1] + HOUR for frame in frames]
+    first, last = max(starts), min(frame["date"].iloc[-1] for frame in frames)
+    if first >= last:
+        raise ValueError("the pairs have no recent hours in common")
+    return first, last
 
 
 class MarketData(Protocol):

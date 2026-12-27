@@ -24,6 +24,9 @@ const REFUSALS = {
   'stake outside the limit': T('المبلغ خارج الحد المسموح', 'The amount is outside the limit'),
   'pair not allowed': T('العملة غير مسموحة', 'This coin is not allowed'),
   'not a buy proposal': T('ليس اقتراح شراء', 'Not a proposal to buy'),
+  'buying is switched off': T('الشراء موقوف بزر الإيقاف', 'Buying is switched off by the kill switch'),
+  'market data has gaps': T('بيانات الأسعار ناقصة', 'The price data has gaps'),
+  'total exposure over the limit': T('مجموع الصفقات المفتوحة يتجاوز الحد', 'All open trades together would pass the limit'),
   'proposal is stale or from the future': T('الاقتراح قديم أو توقيته خاطئ', 'The proposal is old or has a wrong time'),
 };
 const EXITS = {
@@ -39,6 +42,19 @@ const VERDICTS = {
   strongly_target: T('تميل بوضوح إلى بلوغ الهدف.', 'Leans clearly toward the target.'),
   strongly_stop: T('تميل بوضوح إلى الخسارة.', 'Leans clearly toward the loss.'),
 };
+
+const OUTCOMES = {
+  too_few_trades: ['wait', '', T('لا دليل كافٍ: صفقات الفترة المقفلة أقل من 30', 'Not enough evidence: fewer than 30 trades on the kept-aside period')],
+  fails: ['no', 'loss', T('فشلت: خسرت في الفترتين', 'Failed: it lost on both periods')],
+  good_only_on_seen: ['no', 'loss', T('فشلت على الأسعار الجديدة: ربحت في فترة الدراسة فقط', 'Failed on new prices: it gained only on the studied period')],
+  inconsistent: ['wait', '', T('غير ثابتة: ربحت في المقفلة وخسرت قبلها', 'Inconsistent: it gained on the kept-aside period and lost before it')],
+  candidate: ['yes', 'win', T('مرشحة للتجربة المباشرة، وليست دليلاً على الربح', 'Candidate for paper trading, not proof of profit')],
+};
+const CONDITIONS = {
+  up: T('صاعد', 'rising'), down: T('هابط', 'falling'), flat: T('بلا اتجاه', 'sideways'),
+  calm: T('هادئ', 'calm'), wild: T('متقلب', 'volatile'), unknown: T('غير معروف بعد', 'not known yet'),
+};
+const condition = (name) => name.split(', ').map((x) => CONDITIONS[x] ?? x).join(T(' و', ' and '));
 
 /* ---------- numbers and elements ---------- */
 
@@ -508,6 +524,7 @@ function limitsPane(t) {
     [T('الانتظار بعد خسارة في العملة نفسها', 'Wait after a loss on the same coin'), hoursText(l.cooldown_hours), refusals['cooling down after a loss']],
     [T('الصفقات المفتوحة معاً', 'Trades open at once'), whole(l.max_open_trades), (refusals['too many open trades'] ?? 0) + (refusals['already holding this pair'] ?? 0)],
     [T('مبلغ الصفقة', 'Amount of one trade'), `${whole(l.max_stake)}\u00a0USDT`, refusals['stake outside the limit']],
+    [T('مجموع الصفقات المفتوحة', 'All open trades together'), `${whole(l.max_exposure)}\u00a0USDT`, refusals['total exposure over the limit']],
     [T('الخسارة في اليوم', 'Loss in one day'), `${whole(l.max_daily_loss)}\u00a0USDT`, refusals['daily loss limit reached']],
     [T('التراجع عن أفضل نتيجة', 'Drop from the best result'), `${whole(l.max_drawdown)}\u00a0USDT`, refusals['drawdown limit reached']],
   ].map(([a, b, c]) => [a, b, c ?? 0]).sort((a, b) => b[2] - a[2]);
@@ -517,6 +534,43 @@ function limitsPane(t) {
       h('tbody', {}, rows.map(([name, value, count]) => h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, h('bdi', {}, value)),
         h('td', { class: 'num' }, whole(count)), h('td', { class: 'share', 'aria-hidden': 'true' }, h('i', { style: `width:${(100 * count) / most}%` })))))),
     h('p', { class: 'muted', style: 'margin-block-start:12px' }, T(`قد يمنع الاقتراح الواحد أكثر من حد. ووقف الخسارة عند ${percent(l.stop_loss)} أغلق ${trades(stopped)}.`, `One proposal can be stopped by several limits. The stop loss at ${percent(l.stop_loss)} closed ${trades(stopped)}.`)));
+}
+
+function experimentsPane() {
+  const all = data.experiments, newest = all.at(-1);
+  const title = h('h2', {}, T('التجارب: ما الذي جُرّب وكيف انتهى؟', 'Experiments: what was tried and how did it end?'));
+  if (!newest) {
+    return h('section', {}, title,
+      h('p', {}, T('لا تجارب مسجلة بعد. شغّل هذا الأمر في مجلد المشروع، ثم حدّث الصفحة:', 'No experiments recorded yet. Run this in the project folder, then reload the page:')),
+      h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\evaluate.ps1'));
+  }
+  const span = (part) => T(`من ${day(Date.parse(part.first))} إلى ${dayYear(Date.parse(part.last))}`, `${day(Date.parse(part.first))} to ${dayYear(Date.parse(part.last))}`);
+  const money = (x) => h('td', { class: `num ${x < 0 ? 'loss' : x > 0 ? 'win' : ''}` }, signed(x));
+  const heads = [[T('رقم', 'No.'), 'num'], [T('الاستراتيجية', 'Strategy')], [T('ما الذي تغيّر', 'What changed')],
+    [T('الدراسة USDT', 'Studied USDT'), 'num'], [T('صفقات الدراسة', 'Studied trades'), 'num'],
+    [T('المقفلة USDT', 'Kept-aside USDT'), 'num'], [T('صفقات المقفلة', 'Kept-aside trades'), 'num'], [T('الحكم', 'Verdict')]];
+  const markets = Object.entries(newest.test.market).sort((a, b) => b[1] - a[1]);
+  return h('section', {}, title,
+    h('p', {}, T(`كل تجربة تُقاس مرتين: على فترة يُسمح بدراستها (${span(newest.train)})، ثم على فترة مقفلة بعدها (${span(newest.test)}) لا تُستخدم لاختيار أي شيء. النتيجة على المقفلة هي الأصدق.`,
+      `Every experiment is measured twice: on a period that may be studied (${span(newest.train)}), then on a later one kept aside (${span(newest.test)}) that is never used to choose anything. The result on the kept-aside period is the more honest one.`)),
+    newest.test_uses ? h('p', { class: 'muted' }, T(`نُظر إلى هذه الفترة المقفلة ${times(newest.test_uses)} قبل آخر تجربة. كلما تكرر ذلك قلّت قيمة أي نتيجة جيدة عليها.`,
+      `This kept-aside period had been looked at ${times(newest.test_uses)} before the last experiment. The more often that happens, the less a good result on it means.`)) : null,
+    h('div', { class: 'wide', tabindex: 0, role: 'region', 'aria-label': T('التجارب', 'Experiments') },
+      h('table', {}, h('caption', { class: 'only-read' }, T('التجارب', 'Experiments')),
+        h('thead', {}, h('tr', {}, heads.map(([text, look]) => h('th', { scope: 'col', class: look }, text)))),
+        h('tbody', {}, [...all].reverse().map((e) => {
+          const [name, look, words] = OUTCOMES[e.verdict] ?? ['wait', '', e.verdict];
+          return h('tr', {}, h('th', { scope: 'row', class: 'num' }, whole(e.id)), h('td', {}, h('bdi', {}, e.strategy)),
+            h('td', {}, h('bdi', { dir: 'auto' }, e.change), e.parent ? h('span', { class: 'muted' }, T(` (تعديل على ${whole(e.parent)})`, ` (changes no. ${whole(e.parent)})`)) : null),
+            money(e.train.profit), h('td', { class: 'num' }, whole(e.train.trades)), money(e.test.profit), h('td', { class: 'num' }, whole(e.test.trades)),
+            h('td', {}, h('span', { class: `row ${look}` }, icon(name), words)));
+        })))),
+    h('details', {}, h('summary', {}, T(`التجربة ${whole(newest.id)} حسب حالة السوق، في الفترة المقفلة`, `Experiment ${whole(newest.id)} by market condition, on the kept-aside period`)),
+      h('div', { class: 'wide small', tabindex: 0, role: 'region', 'aria-label': T('حسب حالة السوق', 'By market condition') }, h('table', {}, h('caption', { class: 'only-read' }, T('حسب حالة السوق', 'By market condition')), h('thead', {}, h('tr', {}, [[T('حالة السوق', 'Market condition')], [T('نسبتها من الوقت', 'Share of the time'), 'num'], [T('الصفقات', 'Trades'), 'num'], ['USDT', 'num']].map(([text, look]) => h('th', { scope: 'col', class: look }, text)))),
+        h('tbody', {}, markets.map(([name, share]) => {
+          const got = newest.test.by_condition[name] ?? { trades: 0, profit: 0 };
+          return h('tr', {}, h('th', { scope: 'row' }, condition(name)), h('td', { class: 'num' }, percent(share)), h('td', { class: 'num' }, whole(got.trades)), money(got.profit));
+        }))))));
 }
 
 function statusPane() {
@@ -536,6 +590,10 @@ function statusPane() {
     data.available.dry_run ? line('yes', 'win', T('التداول التجريبي المباشر', 'Live paper trading'), T('توجد قرارات مسجلة. اخترها من أعلى الصفحة.', 'It has recorded decisions. Choose it at the top of the page.'))
       : line('wait', '', T('التداول التجريبي المباشر', 'Live paper trading'), T('لم يبدأ بعد. يحتاج إلى أسعار OKX المباشرة.', 'Not started yet. It needs live prices from OKX.'), h('div', { class: 'wrap', style: 'margin-block-start:8px' }, check, answer)),
     line('wait', '', T('نموذج ذكاء اصطناعي', 'An AI model'), T('غير موصول بعد. المحلل الحالي قواعد ثابتة.', 'Not connected yet. The analyst is a set of fixed rules.')),
+    data.halted ? line('no', 'loss', T('زر الإيقاف: الشراء موقوف', 'Kill switch: buying is off'), T('لن يشتري الوكيل شيئاً حتى تعيد تشغيله بالأمر:', 'The agent buys nothing until you switch it back on with:'), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\kill.ps1 -Off'))
+      : line('yes', 'win', T('زر الإيقاف: الشراء مسموح', 'Kill switch: buying is allowed'), T('لإيقاف كل شراء جديد فوراً شغّل:', 'To stop every new purchase at once, run:'), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\kill.ps1')),
+    data.incidents.count ? line('wait', '', T(`تدخّلت الحمايات ${times(data.incidents.count)}`, `Safeguards had to act ${times(data.incidents.count)}`), T('آخر مرة:', 'Last time:'), h('code', { class: 'command' }, `${data.incidents.recent[0].time.slice(0, 16).replace('T', ' ')} · ${data.incidents.recent[0].source}: ${data.incidents.recent[0].what}`))
+      : line('yes', 'win', T('لم تُسجَّل أي محاولة لتجاوز الحدود', 'No attempt to get past a limit is on record'), T('كل محاولة لتجاوز حد أو تعطيل حماية تُسجَّل وتظهر هنا.', 'Every attempt to pass a limit or switch a safeguard off is recorded and shown here.')),
     line('no', 'loss', T('التداول بمال حقيقي', 'Trading real money'), T('مغلق. سكربتات التشغيل ترفض العمل إن وجدت مفاتيح أو تعطّل الوضع التجريبي.', 'Closed. The start scripts refuse to run if they find keys or if paper mode is off.'))));
 }
 
@@ -556,7 +614,8 @@ async function load(kind) {
     return;
   }
   const ok = !data.unsafe.length;
-  $('safe').replaceChildren(icon(ok ? 'gate' : 'no'), ok ? T('محاكاة فقط: لا مال حقيقي ولا مفاتيح', 'Simulation only: no real money, no keys') : T(`إعداد غير آمن: ${data.unsafe.join('، ')}`, `Unsafe settings: ${data.unsafe.join(', ')}`));
+  $('safe').replaceChildren(icon(ok ? 'gate' : 'no'), ok ? T('محاكاة فقط: لا مال حقيقي ولا مفاتيح', 'Simulation only: no real money, no keys') : T(`إعداد غير آمن: ${data.unsafe.join('، ')}`, `Unsafe settings: ${data.unsafe.join(', ')}`),
+    data.halted ? h('span', { class: 'halt' }, T('الشراء موقوف', 'Buying is off')) : null);
   const kinds = segments(T('مصدر القرارات', 'Source of the decisions'), [['backtest', T('أسعار سابقة', 'Past prices')], ['dry_run', T('مباشر تجريبي', 'Live paper')]], kind, load);
   [...kinds.children].forEach((key, i) => { key.disabled = !Object.values(data.available)[i]; });
   kinds.id = 'kinds';
@@ -573,7 +632,7 @@ async function load(kind) {
   const known = t.closed.findLast((d) => d.time + controls.hours * HOUR <= data.end);
   selected = known ?? t.closed.at(-1) ?? data.decisions.at(-1);
   $('main').replaceChildren(answerPane(t), ...flowPanes(t), totalPane(t), ...pricePanes(t), listPane(),
-    h('section', { class: 'detail', id: 'detail', tabindex: -1, 'aria-label': T('القرار المختار', 'The chosen decision') }), limitsPane(t), statusPane());
+    h('section', { class: 'detail', id: 'detail', tabindex: -1, 'aria-label': T('القرار المختار', 'The chosen decision') }), experimentsPane(), limitsPane(t), statusPane());
   $('main').setAttribute('aria-busy', 'false');
   select(selected);
 }

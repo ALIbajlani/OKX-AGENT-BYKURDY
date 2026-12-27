@@ -16,10 +16,10 @@ from fastapi.staticfiles import StaticFiles
 from pandas import DataFrame, Timestamp
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from okx_agent import journal, replay, safety
+from okx_agent import journal, memory, replay, risk, safety
 from okx_agent.backtest import COST
 from okx_agent.market_data import OKX_DATA, LocalOkxCandles
-from okx_agent.risk import Limits
+from okx_agent.risk import Limits, load_limits
 
 
 PAGE = Path(__file__).parent.parent / "dashboard"
@@ -27,7 +27,6 @@ HOST, PORT = "127.0.0.1", 8090
 OKX_TIME = "https://www.okx.com/api/v5/public/time"
 TARGETS, HOURS = (0.05, 0.10, 0.15), (24, 72, 168)
 ROUND_TRIP = 2 * float(COST)
-LIMITS = Limits()
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # Without this, a website could point its own name at 127.0.0.1 and read the page.
@@ -44,6 +43,14 @@ async def protect(request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def _limits() -> tuple[Limits, list[str]]:
+    """The limits in force. A local file that tries to loosen them is reported, not obeyed."""
+    try:
+        return load_limits(), []
+    except ValueError as refused:
+        return Limits(), [str(refused)]
 
 
 def _ms(moment: str | Timestamp | datetime) -> int:
@@ -97,21 +104,30 @@ def state(kind: str = "backtest") -> dict:
     }
     if kind not in newest:
         raise HTTPException(404, "unknown kind")
+    limits, refused = _limits()
+    incidents = _rows("SELECT time, source, what FROM incidents ORDER BY id DESC LIMIT 3")
     answer = {
         "available": {name: bool(found) for name, found in newest.items()},
         "kind": kind,
         "limits": {
-            "pairs": LIMITS.pairs,
-            "min_confidence": LIMITS.min_confidence,
-            "max_stake": LIMITS.max_stake,
-            "max_open_trades": LIMITS.max_open_trades,
-            "stop_loss": LIMITS.stop_loss,
-            "max_daily_loss": LIMITS.max_daily_loss,
-            "max_drawdown": LIMITS.max_drawdown,
-            "cooldown_hours": LIMITS.cooldown.total_seconds() / 3600,
+            "pairs": limits.pairs,
+            "min_confidence": limits.min_confidence,
+            "max_stake": limits.max_stake,
+            "max_open_trades": limits.max_open_trades,
+            "max_exposure": limits.max_exposure,
+            "stop_loss": limits.stop_loss,
+            "max_daily_loss": limits.max_daily_loss,
+            "max_drawdown": limits.max_drawdown,
+            "cooldown_hours": limits.cooldown.total_seconds() / 3600,
         },
         "cost": ROUND_TRIP,
-        "unsafe": safety.violations(safety.effective_config()),
+        "unsafe": safety.violations(safety.effective_config()) + refused,
+        "halted": risk.stopped(),
+        "incidents": {
+            "count": _rows("SELECT count(*) FROM incidents")[0][0] if incidents else 0,
+            "recent": [dict(row) for row in incidents],
+        },
+        "experiments": [memory.as_dict(row) for row in _rows("SELECT * FROM experiments ORDER BY id")],
         "replay": {"targets": TARGETS, "hours": HOURS},
         "decisions": [],
         "prices": {},
@@ -129,7 +145,7 @@ def state(kind: str = "backtest") -> dict:
         "start": _ms(first),
         "decisions": [_decision(row) for row in rows],
     }
-    for pair in LIMITS.pairs:
+    for pair in limits.pairs:
         candles = _candles(pair)
         if candles is None:
             continue
@@ -168,7 +184,8 @@ def replay_decision(id: int, target: float = 0.05, hours: int = 72) -> dict:
     at = place.get(Timestamp(decision["candle"]))
     if at is None:
         raise HTTPException(409, "no_candles")
-    plan = replay.Plan(LIMITS.stop_loss, target, hours, ROUND_TRIP)
+    limits, _ = _limits()
+    plan = replay.Plan(limits.stop_loss, target, hours, ROUND_TRIP)
     try:
         simulated = replay.simulate(candles.iloc[: at + 1], plan)
     except ValueError:
@@ -183,7 +200,7 @@ def replay_decision(id: int, target: float = 0.05, hours: int = 72) -> dict:
         "simulated": simulated,
         "history": replay.happened(candles.iloc[: at + 1], entries, plan),
         "actual": replay.happened(candles, [at], plan),
-        "stake": LIMITS.max_stake,
+        "stake": limits.max_stake,
     }
 
 

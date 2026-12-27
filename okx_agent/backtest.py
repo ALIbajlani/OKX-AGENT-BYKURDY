@@ -16,7 +16,8 @@ from freqtrade.exchange import Okx
 from freqtrade.optimize.backtesting import Backtesting
 from freqtrade.util import dt_ts
 
-from okx_agent import safety
+from okx_agent import market_data, safety
+from okx_agent.analyst import WINDOW
 from okx_agent.import_okx import RAW
 
 
@@ -56,8 +57,17 @@ def run(options: list[str], instruments: Path = INSTRUMENTS) -> Backtesting:
 
 
 def main() -> int:
+    options = sys.argv[1:] or ["--strategy", "EmaCrossDemo"]
     try:
-        run(sys.argv[1:] or ["--strategy", "EmaCrossDemo"])
+        if "--timerange" not in options and "--datadir" not in options:
+            # Freqtrade fills missing hours with invented flat candles, so stay clear of them.
+            pairs = safety.effective_config()["exchange"]["pair_whitelist"]
+            local = market_data.LocalOkxCandles()
+            start, last = market_data.unbroken([local.candles(pair, "1h") for pair in pairs])
+            first = start + WINDOW * market_data.HOUR
+            options += ["--timerange", f"{int(first.timestamp())}-{int(last.timestamp()) + 3600}"]
+            print(f"Using the newest stretch without missing hours: {first:%Y-%m-%d} to {last:%Y-%m-%d}")
+        run(options)
     except (FileNotFoundError, ValueError, FreqtradeException) as error:
         print(f"STOPPED: {error}")
         return 1

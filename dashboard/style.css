@@ -115,6 +115,12 @@ th{font-weight:600}
 .share i{display:block;height:14px;background:var(--color-frame)}
 details{margin-block-start:var(--s3)}
 summary{cursor:pointer;min-height:44px;padding-block:var(--s2);font-weight:600}
+.halt{padding:0 var(--s3);background:#ffd84d;color:var(--color-text);font-weight:700}
+.command{display:block;direction:ltr;margin-block-start:var(--s2);padding:var(--s2) var(--s3);background:var(--color-raised);border:1px solid var(--color-border);font:500 15px/1.6 Consolas,monospace;overflow-wrap:anywhere}
+[dir=rtl] .command{text-align:right}
+.wide{overflow-x:auto;margin-block-start:var(--s3);background:var(--color-raised);border:1px solid var(--color-border)}
+.wide table{min-width:900px}
+.wide.small table{min-width:520px}
 .status{list-style:none;padding:0}
 .status li{display:grid;grid-template-columns:22px 1fr;gap:var(--s3);padding-block:var(--s3);border-block-end:1px solid var(--color-border)}
 .status svg{margin-block-start:3px}

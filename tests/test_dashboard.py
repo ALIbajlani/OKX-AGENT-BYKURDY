@@ -6,7 +6,7 @@ from freqtrade.data.history import get_datahandler
 from freqtrade.enums import CandleType
 from test_backtest import invented_candles
 
-from okx_agent import dashboard, journal
+from okx_agent import dashboard, journal, memory, risk
 from okx_agent.analyst import Proposal
 from okx_agent.risk import Verdict
 
@@ -85,6 +85,28 @@ def test_the_page_is_read_only_and_answers_this_computer_only(filled):
         assert set(getattr(route, "methods", None) or {"GET"}) <= {"GET", "HEAD"}
     for path in ("/../user_data/ui.local.json", "/%2e%2e/user_data/config.json"):
         assert page.get(path).status_code == 404
+
+
+def test_state_shows_the_switch_incidents_experiments_and_local_limits(filled):
+    page, _ = filled
+    quiet = page.get("/api/state").json()
+    assert quiet["halted"] == "" and quiet["incidents"] == {"count": 0, "recent": []}
+    assert quiet["experiments"] == [] and quiet["limits"]["max_exposure"] == 100
+
+    risk.stop("a test")
+    for number in range(4):
+        journal.incident("safety", f"refusal {number}")
+    part = {"first": "2026-01-01", "last": "2026-02-01", "profit": 1.0, "trades": 40}
+    memory.record("S", "v1", "an idea", part, part, "candidate")
+    risk.LOCAL.write_text('{"max_stake": 20}')
+    busy = page.get("/api/state").json()
+    assert "a test" in busy["halted"] and busy["incidents"]["count"] == 4
+    assert [x["what"] for x in busy["incidents"]["recent"]] == ["refusal 3", "refusal 2", "refusal 1"]
+    assert busy["experiments"][0]["test"]["trades"] == 40 and busy["limits"]["max_stake"] == 20
+
+    risk.LOCAL.write_text('{"max_stake": 5000}')
+    refused = page.get("/api/state").json()
+    assert refused["limits"]["max_stake"] == 50 and "max_stake" in refused["unsafe"][0]
 
 
 def test_an_unreachable_okx_is_reported(page, monkeypatch):
