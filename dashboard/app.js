@@ -49,6 +49,15 @@ const CHECKS = {
     'critic: its recent entries on this coin lost on average': [T('الناقد: دخولاته الأخيرة في هذه العملة خسرت في المتوسط', 'Critic: its recent entries on this coin lost on average'), null, null, 'against'],
   },
 };
+// The baseline's own three checks, then what funding said about the purchase.
+// Crowded funding needs no line of its own: the check before it fails, with both numbers.
+CHECKS['funding-trend-v1'] = {
+  ...CHECKS['rules-v2'],
+  'funding is known': [T('معدل التمويل معروف لهذه الساعة', 'The funding rate is known for this hour')],
+  'the bet on a rise is not crowded': [T('الرهان على الصعود ليس مزدحماً (تمويل اليوم مقابل سقف الشهر، %)', 'The bet on a rise is not crowded (today\'s funding against the month\'s ceiling, %)'), 'funding_pct', 'funding_ceiling_pct'],
+  'funding: not known for this hour': [T('التمويل: غير معروف لهذه الساعة، فلا شراء', 'Funding: not known for this hour, so nothing is bought'), null, null, 'against'],
+  'funding: those betting on a fall are paying': [T('التمويل سالب: المراهنون على الهبوط هم من يدفعون', 'Funding is negative: those betting on a fall are the ones paying'), 'funding_pct', null, 'note'],
+};
 // Who the committee's meta-agent seated, by the name it writes first.
 const TEAMS = {
   'team trend': T('فريق الاتجاه، لسوق صاعد هادئ', 'the trend team, for a rising, calm market'),
@@ -60,6 +69,7 @@ const SIGNALS = {
   'rules-v2': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
   'regime-trend-v1': T('لأن السعر تراجع عن قمة الأسبوع بمقدار حركة يوم معتاد، أو لأن السوق انقلب هابطاً', 'because the price fell a usual day\'s range below the week\'s top, or the market turned down'),
   'squeeze-breakout-v1': T('لأن السعر عاد تحت متوسط 20 ساعة', 'because the price closed back below its 20-hour average'),
+  'funding-trend-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
   'committee-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين، أو لأن السوق انقلب هابطاً', 'because the price closed below its lowest close of two days, or the market turned down'),
 };
 const REFUSALS = {
@@ -490,11 +500,12 @@ function detail(d) {
     story = d.profit > 0 ? T(`اشترى بمال وهمي، وباع بعد ${after}، وربح ${amount}\u00a0USDT، ${why}.`, `It bought with pretend money, sold after ${after} and gained ${amount}\u00a0USDT, ${why}.`)
       : T(`اشترى بمال وهمي، وباع بعد ${after}، وخسر ${amount}\u00a0USDT، ${why}.`, `It bought with pretend money, sold after ${after} and lost ${amount}\u00a0USDT, ${why}.`);
   }
-  const number = (name) => format({ maximumFractionDigits: d.evidence[name] < 10000 ? 1 : 0 })(d.evidence[name]);
+  // Funding rates are small fractions of a percent, so numbers under one keep four places.
+  const number = (name) => format({ maximumFractionDigits: Math.abs(d.evidence[name]) < 1 ? 4 : d.evidence[name] < 10000 ? 1 : 0 })(d.evidence[name]);
   // An analyst this page does not know is shown by the names it wrote itself.
   const known = Object.entries(CHECKS[d.analyst] ?? Object.fromEntries(d.passed.map((x) => [x, [x]])));
   // Reasons to buy are checks that passed or not. Objections are listed only where one was raised.
-  const checks = known.filter(([, x]) => x[3] !== 'against'), objections = known.filter(([key, x]) => x[3] === 'against' && d.passed.includes(key));
+  const checks = known.filter(([, x]) => !x[3]), objections = known.filter(([key, x]) => x[3] && d.passed.includes(key));
   const count = checks.length, passed = checks.filter(([key]) => d.passed.includes(key)).length;
   const figures = (one, two) => one in d.evidence ? (two ? T(`${number(one)} مقابل ${number(two)}`, `${number(one)} against ${number(two)}`) : number(one)) : '';
   const team = TEAMS[d.passed[0]], e = d.evidence;
@@ -508,7 +519,7 @@ function detail(d) {
         const ok = d.passed.includes(key);
         return h('li', {}, icon(ok ? 'yes' : 'no', ok ? 'win' : 'loss'), h('span', {}, text, h('span', { class: 'muted' }, ok ? T('، نعم', ': yes') : T('، لا', ': no'))),
           h('span', { class: 'num muted' }, figures(one, two)));
-      }), objections.map(([, [text, one, two]]) => h('li', {}, icon('no', 'loss'), h('span', {}, text), h('span', { class: 'num muted' }, one ? figures(one, two) : '')))),
+      }), objections.map(([, [text, one, two, kind]]) => h('li', {}, kind === 'note' ? icon('yes', 'win') : icon('no', 'loss'), h('span', {}, text), h('span', { class: 'num muted' }, one ? figures(one, two) : '')))),
       debate),
     h('div', { class: `verdict ${d.approved ? 'win' : 'loss'}` }, h('h3', { class: 'row' }, icon(d.approved ? 'yes' : 'no'),
       d.approved ? T('طبقة المخاطر: مقبول', 'Risk layer: accepted') : T('طبقة المخاطر: مرفوض', 'Risk layer: refused')),
