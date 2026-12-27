@@ -58,6 +58,8 @@ CHECKS['funding-trend-v1'] = {
   'funding: not known for this hour': [T('التمويل: غير معروف لهذه الساعة، فلا شراء', 'Funding: not known for this hour, so nothing is bought'), null, null, 'against'],
   'funding: those betting on a fall are paying': [T('التمويل سالب: المراهنون على الهبوط هم من يدفعون', 'Funding is negative: those betting on a fall are the ones paying'), 'funding_pct', null, 'note'],
 };
+// The exit study buys as the baseline does, so it shows the baseline's checks.
+CHECKS['trail-exit-v1'] = CHECKS['time-exit-v1'] = CHECKS['rules-v2'];
 // Who the committee's meta-agent seated, by the name it writes first.
 const TEAMS = {
   'team trend': T('فريق الاتجاه، لسوق صاعد هادئ', 'the trend team, for a rising, calm market'),
@@ -70,6 +72,8 @@ const SIGNALS = {
   'regime-trend-v1': T('لأن السعر تراجع عن قمة الأسبوع بمقدار حركة يوم معتاد، أو لأن السوق انقلب هابطاً', 'because the price fell a usual day\'s range below the week\'s top, or the market turned down'),
   'squeeze-breakout-v1': T('لأن السعر عاد تحت متوسط 20 ساعة', 'because the price closed back below its 20-hour average'),
   'funding-trend-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
+  'time-exit-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
+  'trail-exit-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين، أو تراجع عن قمة الأسبوع بمقدار حركة يوم معتاد', 'because the price closed below its lowest close of two days, or fell a usual day\'s range below the week\'s top'),
   'committee-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين، أو لأن السوق انقلب هابطاً', 'because the price closed below its lowest close of two days, or the market turned down'),
 };
 const REFUSALS = {
@@ -94,6 +98,7 @@ const EXITS = {
   exit_signal: T('لأن قواعد المحلل قالت اخرج', 'because the analyst\'s rules said to leave'),
   stop_loss: T('لأن السعر وصل إلى وقف الخسارة', 'because the price reached the stop loss'),
   force_exit: T('لأن الاختبار انتهى', 'because the test ended'),
+  gave_up: T('لأن المحلل تخلى عنها: مرّت المدة التي يمهلها ولم تتقدم عن سعر الشراء', 'because the analyst gave up on it: the time it allows had passed and the price was no higher than paid'),
 };
 const VERDICTS = {
   coin_flip: T('أقرب إلى رمي عملة معدنية: لا أفضلية واضحة للربح أو الخسارة.', 'Close to a coin flip: no clear edge either way.'),

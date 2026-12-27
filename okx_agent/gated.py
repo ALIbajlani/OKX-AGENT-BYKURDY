@@ -132,7 +132,15 @@ class GatedStrategy(IStrategy):
     def custom_exit(self, pair, trade, current_time, current_rate, current_profit, **kwargs) -> str | None:
         hour = current_time.replace(minute=0, second=0, microsecond=0)
         proposal = self.proposals.get(trade.enter_tag, {}).get((pair, hour - timedelta(hours=1)))
-        return "exit_signal" if proposal and proposal.action == "sell" else None
+        if not proposal:
+            return None
+        if proposal.action == "sell":
+            return "exit_signal"
+        # An analyst may also give up on a trade it opened. It is told how long the trade has been
+        # held and at what price it was entered, and nothing else of the account. It can only leave.
+        opener = next((analyst for analyst in self.team if analyst.name == trade.enter_tag), None)
+        gives_up = getattr(opener, "gives_up", None)
+        return "gave_up" if gives_up and gives_up(proposal, current_time - trade.open_date_utc, trade.open_rate) else None
 
     def custom_stake_amount(self, pair, current_time, current_rate, proposed_stake, **kwargs) -> float:
         """Never less than the smallest stake: a trade with no room is then refused, and recorded, by the gate."""
