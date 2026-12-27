@@ -13,7 +13,7 @@ from AgentSlowTrend import SlowTrendAnalyst
 from pandas import DataFrame
 
 from okx_agent import regime
-from okx_agent.analyst import WINDOW, Proposal
+from okx_agent.analyst import WINDOW, Proposal, plain
 from okx_agent.gated import GatedStrategy
 
 
@@ -36,7 +36,7 @@ class TrailExitAnalyst:
         top = float(recent["close"].iloc[-WEEK:].max())
         reach = float(regime.reach(recent.iloc[-(regime.WEEK + regime.DAY) :]).iloc[-1])
         numbers = {"top168": top, "reach": reach, "floor": top * (1 - reach)}
-        found = replace(found, evidence=found.evidence | {name: round(value, 6) for name, value in numbers.items()})
+        found = replace(found, evidence=found.evidence | plain(numbers))
         # A new week high is its own top, so a purchase is never turned into a sale here.
         if found.action == "hold" and found.evidence["close"] < found.evidence["floor"]:
             return replace(found, action="sell", confidence=1.0, reason="close a usual day's range below the week's highest close")

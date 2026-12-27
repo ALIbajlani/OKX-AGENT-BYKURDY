@@ -129,7 +129,7 @@ def noisy_candles():
 def run_agent(tmp_path, instruments, monkeypatch):  # noqa: F811
     data = tmp_path / "okx"
     data.mkdir()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(data, "feather").ohlcv_store(pair, "1h", noisy_candles(), CandleType.SPOT)
     options = ["--strategy", "AgentStrategy", "--datadir", str(data), "--export", "none", "--cache", "none"]
 

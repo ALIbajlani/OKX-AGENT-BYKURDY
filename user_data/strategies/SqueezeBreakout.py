@@ -11,7 +11,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from pandas import DataFrame
 
 from okx_agent import regime
-from okx_agent.analyst import WINDOW, Proposal
+from okx_agent.analyst import WINDOW, Proposal, plain
 from okx_agent.gated import GatedStrategy
 
 
@@ -47,7 +47,7 @@ class SqueezeBreakoutAnalyst:
             "turnover24": days[-1],
             "turnover_usual": np.median(days),
         }
-        e = evidence = {name: round(float(value), 6) for name, value in evidence.items()}
+        e = evidence = plain(evidence)
         if e["close"] < e["mean20"]:
             return Proposal(pair, candle, "sell", 1.0, "close below its 20-hour mean", evidence)
         checks = {

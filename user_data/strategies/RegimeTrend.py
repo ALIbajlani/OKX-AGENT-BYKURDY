@@ -8,7 +8,7 @@ were fixed before it was studied, and nothing here says it gains.
 from pandas import DataFrame
 
 from okx_agent import regime
-from okx_agent.analyst import WINDOW, Proposal
+from okx_agent.analyst import WINDOW, Proposal, plain
 from okx_agent.gated import GatedStrategy
 
 
@@ -36,7 +36,7 @@ class RegimeTrendAnalyst:
             "reach": reach,
             "floor": top * (1 - reach),
         }
-        e = evidence = {name: round(float(value), 6) for name, value in evidence.items()}
+        e = evidence = plain(evidence)
         if trend == "down":
             return Proposal(pair, candle, "sell", 1.0, "the market turned down", evidence)
         if e["close"] < e["floor"]:

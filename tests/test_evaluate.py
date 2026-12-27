@@ -10,6 +10,7 @@ from test_backtest import instruments, invented_candles  # noqa: F401
 
 from okx_agent import backtest, evaluate, journal, memory, regime
 from okx_agent.analyst import WINDOW
+from okx_agent.risk import Limits
 
 
 @pytest.fixture
@@ -309,7 +310,7 @@ def stored(folder):
     # Wider hours than the shared invented prices have, so that a day's range covers the costs the gate asks for.
     lively = noisy_candles()
     lively["high"], lively["low"] = lively["high"] + 12, lively["low"] - 12
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(folder, "feather").ohlcv_store(pair, "1h", lively, CandleType.SPOT)
     return folder
 

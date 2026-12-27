@@ -1,0 +1,70 @@
+"""A third coin joins the same two seats and the same limits; it does not bring a seat of its own."""
+
+import json
+
+import pandas as pd
+from freqtrade.data.history import get_datahandler
+from freqtrade.enums import CandleType
+from test_new_generation import invented, ran
+
+from okx_agent import safety
+from okx_agent.risk import Limits
+
+
+def test_the_configuration_trades_exactly_the_pairs_of_the_limits():
+    assert tuple(safety.effective_config()["exchange"]["pair_whitelist"]) == Limits.pairs
+    assert "SHIB/USDT" in Limits.pairs and len(set(Limits.pairs)) == len(Limits.pairs) == 3
+
+
+def world(tmp_path, prices):
+    """A price folder and the exchange's rules for every coin of the limits."""
+    folder = tmp_path / "okx"
+    folder.mkdir()
+    for pair in Limits.pairs:
+        get_datahandler(folder, "feather").ohlcv_store(pair, "1h", prices(pair), CandleType.SPOT)
+    listed = [
+        {
+            "instId": pair.replace("/", "-"), "instType": "SPOT", "baseCcy": pair.split("/")[0], "quoteCcy": "USDT",
+            "lotSz": "0.00000001", "minSz": "0.00001", "tickSz": "0.1", "state": "live",
+        }
+        for pair in Limits.pairs
+    ]  # fmt: skip
+    rules = tmp_path / "three.json"
+    rules.write_text(json.dumps({"code": "0", "data": listed}))
+    return folder, rules
+
+
+def within_the_limits(trades):
+    for moment in sorted({*trades["open_date"], *trades["close_date"]}):
+        held = trades[(trades["open_date"] <= moment) & (trades["close_date"] > moment)]
+        assert len(held) <= Limits.max_open_trades and held["pair"].is_unique
+        assert held["stake_amount"].sum() <= Limits.max_exposure + 1e-6
+    assert trades["stake_amount"].max() <= Limits.max_stake + 1e-9 and pd.notna(trades["profit_ratio"]).all()
+
+
+def test_three_coins_that_move_as_one_share_two_seats_and_one_limit_on_money(tmp_path):
+    trades, rows = ran("AgentSlowTrend", *world(tmp_path, lambda pair: invented()))
+    first, second, third = Limits.pairs
+    # All three rise in the same hours. The first two in the list take the seats, and the third never trades.
+    assert set(trades["pair"]) == {first, second} and len(trades) == len([row for row in rows if row["approved"]]) > 0
+    within_the_limits(trades)
+    # Coins that move together are one bet, with its own smaller limit.
+    for moment in sorted(set(trades["open_date"])):
+        held = trades[(trades["open_date"] <= moment) & (trades["close_date"] > moment)]
+        assert held["stake_amount"].sum() <= Limits.max_linked_exposure + 1e-6
+    # Known and not hidden: the simulator turns the third coin away before the gate is asked, so the
+    # journal holds no line for it. Its count is in the simulator's own "rejected entry signals".
+    assert not [row for row in rows if row["pair"] == third]
+
+
+def test_the_third_coin_trades_when_a_seat_is_free(tmp_path):
+    def prices(pair):
+        usual = invented()
+        if pair != Limits.pairs[0]:
+            return usual
+        # The first coin of the list stands still, so it never asks for a seat.
+        return usual.assign(open=1000.0, close=1000.0, high=1000.5, low=999.5)
+
+    trades, rows = ran("AgentSlowTrend", *world(tmp_path, prices))
+    assert set(trades["pair"]) == set(Limits.pairs[1:]) and (trades["pair"] == Limits.pairs[2]).sum() > 0
+    within_the_limits(trades)

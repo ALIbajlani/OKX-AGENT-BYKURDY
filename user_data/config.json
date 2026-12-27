@@ -31,7 +31,7 @@
     },
     "exchange": {
         "name": "okx",
-        "pair_whitelist": ["BTC/USDT", "ETH/USDT"],
+        "pair_whitelist": ["BTC/USDT", "ETH/USDT", "SHIB/USDT"],
         "pair_blacklist": []
     },
     "pairlists": [{ "method": "StaticPairList" }],

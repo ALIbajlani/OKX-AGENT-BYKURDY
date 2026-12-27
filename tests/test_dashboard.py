@@ -8,7 +8,7 @@ from test_backtest import invented_candles
 
 from okx_agent import dashboard, journal, memory, risk
 from okx_agent.analyst import Proposal
-from okx_agent.risk import Verdict
+from okx_agent.risk import Limits, Verdict
 
 
 PAIR = "BTC/USDT"
@@ -148,11 +148,11 @@ def test_a_live_run_keeps_its_first_start(tmp_path):
 
 def test_state_carries_the_market_at_the_newest_candle_and_how_old_that_is(page, tmp_path):
     candles = invented_candles()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(tmp_path, "feather").ohlcv_store(pair, "1h", candles, CandleType.SPOT)
     market = page.get("/api/state").json()["market"]
     newest = candles["date"].iloc[-1]
     assert market["taken"] == (newest + timedelta(hours=1)).isoformat() and market["behind_hours"] > 24
-    assert set(market["pairs"]) == {"BTC/USDT", "ETH/USDT"} and market["usable"]
+    assert set(market["pairs"]) == set(Limits.pairs) and market["usable"]
     btc = market["pairs"]["BTC/USDT"]
-    assert btc["age_hours"] == 0 and btc["price"] == round(float(candles["close"].iloc[-1]), 6) and btc["flow"] is None
+    assert btc["age_hours"] == 0 and btc["price"] == pytest.approx(candles["close"].iloc[-1], rel=1e-9) and btc["flow"] is None

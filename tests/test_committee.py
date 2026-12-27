@@ -116,7 +116,7 @@ def test_when_the_signals_disagree_the_bear_is_heard_and_the_gate_refuses():
     found = said(high=114.0, low=109.0, cmf24=-0.3, volume=4.0)
     assert found.action == "buy" and found.confidence == pytest.approx(0.8 - 0.1)
     assert found.reason.endswith("bear: the hour closed in the lower half of its range")
-    assert (found.evidence["technical"], found.evidence["flow"], found.evidence["bear"]) == (1.0, 0.333333, 0.1)
+    assert (found.evidence["technical"], found.evidence["flow"], found.evidence["bear"]) == (1.0, pytest.approx(1 / 3), 0.1)
     assert gate(found).reasons == ("confidence too low",)
     # Bought too late: three usual days' ranges above the long average.
     late = said(ema200=99.0)
@@ -264,7 +264,7 @@ def test_the_same_hours_always_give_the_same_proposals_and_one_coin_teaches_noth
 def data(tmp_path):
     folder = tmp_path / "okx"
     folder.mkdir()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(folder, "feather").ohlcv_store(pair, "1h", invented(), CandleType.SPOT)
     return folder
 

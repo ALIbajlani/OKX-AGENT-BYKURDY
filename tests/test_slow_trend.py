@@ -56,7 +56,7 @@ def test_it_leaves_at_a_two_day_low_and_reads_nothing_older_than_its_window():
 def data(tmp_path):
     folder = tmp_path / "okx"
     folder.mkdir()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(folder, "feather").ohlcv_store(pair, "1h", noisy_candles(), CandleType.SPOT)
     return folder
 

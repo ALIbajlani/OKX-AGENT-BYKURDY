@@ -10,6 +10,7 @@ from freqtrade.data.history import get_datahandler
 from freqtrade.enums import CandleType
 
 from okx_agent import backtest, safety
+from okx_agent.risk import Limits
 
 
 sys.path.append(str(safety.DEFAULT_CONFIG.parent / "strategies"))
@@ -54,7 +55,7 @@ def test_backtest_runs_offline_and_charges_costs(tmp_path, instruments, monkeypa
     monkeypatch.setattr("socket.getaddrinfo", no_network)
     data = tmp_path / "okx"
     data.mkdir()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(data, "feather").ohlcv_store(pair, "1h", invented_candles(), CandleType.SPOT)
 
     options = ["--strategy", "EmaCrossDemo", "--datadir", str(data), "--export", "none", "--cache", "none"]

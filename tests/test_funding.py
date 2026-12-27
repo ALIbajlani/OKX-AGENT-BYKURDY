@@ -191,7 +191,7 @@ def data(tmp_path, monkeypatch):
     folder.mkdir()
     kept.mkdir()
     prices = invented()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(folder, "feather").ohlcv_store(pair, "1h", prices, CandleType.SPOT)
     # Funding from a month before the prices begin: mostly resting, with a hot week every so often.
     dates = pd.date_range(prices["date"].iloc[0] - pd.Timedelta(days=31), prices["date"].iloc[-1], freq=EIGHT)

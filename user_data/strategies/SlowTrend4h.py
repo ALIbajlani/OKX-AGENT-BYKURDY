@@ -15,7 +15,7 @@ Experimental. Fixed before it was studied, and studied once.
 import talib
 from pandas import DataFrame
 
-from okx_agent.analyst import WINDOW, Proposal
+from okx_agent.analyst import WINDOW, Proposal, plain
 from okx_agent.gated import GatedStrategy
 
 
@@ -47,7 +47,7 @@ class FourHourTrendAnalyst:
             "high168": close[-1 - WEEK : -1].max(),
             "low48": close[-1 - TWO_DAYS : -1].min(),
         }
-        e = evidence = {name: round(float(value), 6) for name, value in evidence.items()}
+        e = evidence = plain(evidence)
         if e["close"] < e["low48"]:
             return Proposal(pair, candle, "sell", 1.0, "close below the lowest close of the last 48 hours", evidence)
         checks = {

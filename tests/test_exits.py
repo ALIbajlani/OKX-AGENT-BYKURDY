@@ -15,6 +15,7 @@ from test_new_generation import candles, ran
 
 from okx_agent import lookahead, safety
 from okx_agent.analyst import WINDOW, Proposal
+from okx_agent.risk import Limits
 
 
 sys.path.append(str(safety.DEFAULT_CONFIG.parent / "strategies"))
@@ -145,7 +146,7 @@ def staged():
 def stage(tmp_path):
     folder = tmp_path / "okx"
     folder.mkdir()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(folder, "feather").ohlcv_store(pair, "1h", staged(), CandleType.SPOT)
     return folder
 

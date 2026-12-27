@@ -140,6 +140,9 @@ const signed = format({ minimumFractionDigits: 2, maximumFractionDigits: 2, sign
 const percent = format({ style: 'percent', maximumFractionDigits: 0 });
 const share2 = format({ style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const price2 = format({ minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// A coin priced in millionths of a dollar would show as 0.00: under one, keep the four digits that count.
+const small = format({ maximumSignificantDigits: 4 });
+const price = (x) => Math.abs(x) < 1 ? small(x) : price2(x);
 const move = format({ style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
 const signedPercent = format({ style: 'percent', maximumFractionDigits: 0, signDisplay: 'exceptZero' });
 const date = (options) => { const f = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options }); return (x) => f.format(x); };
@@ -336,13 +339,15 @@ function flowPanes(t) {
   const band = (...shapes) => s('svg', { class: 'band', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, shapes);
   const area = (points, fill) => s('polygon', { points, fill });
   const hours = Math.max(0, ...Object.values(data.prices).map((p) => p.hours));
+  // The coins this run really had, by their symbols: the list grows when a coin joins.
+  const named = new Intl.ListFormat(ar ? 'ar' : 'en', { type: 'conjunction' }).format(Object.keys(data.prices).map((pair) => pair.split('/')[0]));
   const step = (name, title, shape, value, text) => h('section', { class: `step ${name}` },
     h('h2', { class: 'row' }, icon(name), title), shape, h('strong', {}, value), h('p', { class: 'muted' }, text));
   return [
     step('candles', T('الأسعار', 'Prices'),
       band(Array.from({ length: 24 }, (_, i) => s('rect', { x: i * 4.17 + 0.8, width: 2.4, y: 22 + 18 * Math.sin(i * 1.7), height: 56, fill: '#7d9a8a' }))),
       hours ? T(`${hoursText(hours)} لكل عملة`, `${hoursText(hours)} per coin`) : T('لا أسعار لهذه الفترة', 'No prices for this period'),
-      T('أسعار بيتكوين وإيثريوم الحقيقية من OKX، محفوظة على جهازك.', 'Real Bitcoin and Ethereum prices from OKX, kept on your computer.')),
+      T(`أسعار ${named} الحقيقية من OKX، محفوظة على جهازك.`, `Real ${named} prices from OKX, kept on your computer.`)),
     step('eye', T('المحلل يقترح', 'Analyst'), band(area('0,0 100,0 100,100 0,100', full)),
       plural(data.decisions.length, ['اقتراح شراء واحد', 'اقتراحا شراء', 'اقتراحات شراء', 'اقتراح شراء', 'اقتراح شراء'], ['proposal to buy', 'proposals to buy']),
       T('يفحص شروطه كل ساعة. هو قواعد ثابتة حتى الآن، وليس ذكاءً اصطناعياً.', 'Checks its conditions every hour. For now it is fixed rules, not an AI model.')),
@@ -404,7 +409,7 @@ function totalPane(t) {
     h('h2', {}, T('كيف تغيّرت النتيجة مع الوقت؟', 'How did the result change over time?')),
     h('div', { class: 'wrap muted' },
       h('span', { class: 'row' }, h('i', { class: 'sw solid' }), T('الوكيل، بعد الرسوم وقبل الانزلاق السعري، للصفقات المغلقة', 'The agent, after fees and before slippage, closed trades')),
-      t.hold.length ? h('span', { class: 'row' }, h('i', { class: 'sw dash' }), T('شراء العملتين والاحتفاظ بهما، دون تكلفة', 'Buying both coins and holding, without costs')) : null),
+      t.hold.length ? h('span', { class: 'row' }, h('i', { class: 'sw dash' }), T('شراء كل عملة والاحتفاظ بها، دون تكلفة', 'Buying every coin and holding, without costs')) : null),
     picture,
     h('details', {}, h('summary', {}, T('الأرقام شهراً بشهر', 'The figures month by month')),
       h('table', {},
@@ -508,8 +513,8 @@ function detail(d) {
     story = d.profit > 0 ? T(`اشترى بمال وهمي، وباع بعد ${after}، وربح ${amount}\u00a0USDT، ${why}.`, `It bought with pretend money, sold after ${after} and gained ${amount}\u00a0USDT, ${why}.`)
       : T(`اشترى بمال وهمي، وباع بعد ${after}، وخسر ${amount}\u00a0USDT، ${why}.`, `It bought with pretend money, sold after ${after} and lost ${amount}\u00a0USDT, ${why}.`);
   }
-  // Funding rates are small fractions of a percent, so numbers under one keep four places.
-  const number = (name) => format({ maximumFractionDigits: Math.abs(d.evidence[name]) < 1 ? 4 : d.evidence[name] < 10000 ? 1 : 0 })(d.evidence[name]);
+  // Funding rates and the prices of some coins are small fractions, so numbers under one keep four digits that count.
+  const number = (name) => Math.abs(d.evidence[name]) < 1 ? small(d.evidence[name]) : format({ maximumFractionDigits: d.evidence[name] < 10000 ? 1 : 0 })(d.evidence[name]);
   // An analyst this page does not know is shown by the names it wrote itself.
   const known = Object.entries(CHECKS[d.analyst] ?? Object.fromEntries(d.passed.map((x) => [x, [x]])));
   // Reasons to buy are checks that passed or not. Objections are listed only where one was raised.
@@ -650,7 +655,7 @@ function marketPane() {
         h('thead', {}, h('tr', {}, heads.map(([text, look]) => h('th', { scope: 'col', class: look }, text)))),
         h('tbody', {}, Object.values(market.pairs).map((p) => p.price === null || p.price === undefined
           ? h('tr', {}, h('th', { scope: 'row' }, h('bdi', {}, p.pair)), h('td', { colspan: 7 }, T('لا بيانات صالحة لهذه العملة.', 'No usable data for this coin.')))
-          : h('tr', {}, h('th', { scope: 'row' }, h('bdi', {}, p.pair)), h('td', { class: 'num' }, price2(p.price)), change(p.change['24h']), change(p.change['7d']),
+          : h('tr', {}, h('th', { scope: 'row' }, h('bdi', {}, p.pair)), h('td', { class: 'num' }, price(p.price)), change(p.change['24h']), change(p.change['7d']),
             h('td', {}, CONDITIONS[p.trend.label] ?? p.trend.label), h('td', {}, CONDITIONS[p.volatility.label] ?? p.volatility.label),
             h('td', {}, VOLUMES[p.volume.label] ?? p.volume.label, p.volume.against_usual ? h('span', { class: 'muted' }, T(` (${plain(p.volume.against_usual)} من يوم معتاد)`, ` (${plain(p.volume.against_usual)} of a usual day)`)) : null),
             h('td', { class: 'num' }, p.flow ? percent(p.flow.bought_share_24h) : '—')))))),

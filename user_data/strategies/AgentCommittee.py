@@ -25,7 +25,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from pandas import DataFrame
 
 from okx_agent import regime
-from okx_agent.analyst import WINDOW, Proposal
+from okx_agent.analyst import WINDOW, Proposal, plain
 from okx_agent.gated import GatedStrategy
 
 
@@ -157,7 +157,7 @@ def decide(pair: str, candle: datetime, f: dict, memory: Memory) -> Proposal:
         "remembered": len(memory.ended),
         "remembered_mean": 0.0 if lesson is None else lesson,
     }
-    evidence = {name: round(float(value), 6) for name, value in numbers.items()}
+    evidence = plain(numbers)
     # Leaving is never argued about: one clear reason is enough.
     if f["trend"] == "down":
         return Proposal(pair, candle, "sell", 1.0, "the market turned down", evidence)

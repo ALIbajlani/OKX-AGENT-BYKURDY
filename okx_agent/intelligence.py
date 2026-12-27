@@ -10,6 +10,7 @@ import math
 import sys
 from pathlib import Path
 
+from numpy import format_float_positional
 from pandas import DataFrame, Timedelta, Timestamp
 
 from okx_agent import flow, market_data, regime
@@ -53,7 +54,7 @@ def picture(pair: str, candles: DataFrame, now: Timestamp) -> dict:
     return found | {
         "newest_candle": seen["date"].iloc[-1].isoformat(),
         "age_hours": age,
-        "price": _number(close.iloc[-1]),
+        "price": _number(close.iloc[-1], 12),  # six decimals would erase a coin priced in millionths
         "change": {
             name: _number(close.iloc[-1] / close.iloc[-1 - hours] - 1) if len(close) > hours else None
             for name, hours in (("1h", 1), ("24h", DAY), ("7d", 7 * DAY), ("30d", MONTH))
@@ -96,6 +97,11 @@ def snapshot(now: Timestamp | None = None, data: Path | None = None, pairs: list
     }
 
 
+def _price(value: float) -> str:
+    """A price in words. Under one dollar, the four digits that count: two decimals would say 0.00."""
+    return f"{value:,.2f}" if value >= 1 else format_float_positional(value, precision=4, fractional=False, trim="-")
+
+
 def words(found: dict) -> str:
     lines = [f"Market picture for {found['taken'][:16]} UTC, from {found['source']}."]
     for pair, part in found["pairs"].items():
@@ -104,7 +110,7 @@ def words(found: dict) -> str:
             continue
         change, swings, volume = part["change"], part["volatility"], part["volume"]
         lines.append(
-            f"{pair}: {part['price']:,.2f} USDT, {change['24h']:+.2%} in 24 hours"
+            f"{pair}: {_price(part['price'])} USDT, {change['24h']:+.2%} in 24 hours"
             + (f", {change['7d']:+.2%} in 7 days" if change["7d"] is not None else "")
             + f". Trend {part['trend']['label']}, swings {swings['label']}"
             + (f" ({swings['range_24h']:.2%} between the day's high and low)" if swings["range_24h"] else "")

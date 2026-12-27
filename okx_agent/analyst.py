@@ -21,6 +21,15 @@ class Proposal:
     evidence: dict[str, float] = field(default_factory=dict)
 
 
+def plain(numbers: dict) -> dict[str, float]:
+    """Evidence as plain numbers, kept to the twelve digits that count.
+
+    A fixed number of decimals would erase a coin priced in millionths of a dollar: all its
+    prices would round to the same number, and no rule could tell one from another.
+    """
+    return {name: float(f"{float(value):.12g}") for name, value in numbers.items()}
+
+
 class Analyst(Protocol):
     name: str
 
@@ -49,7 +58,7 @@ class RuleAnalyst:
             "volume": volume[-1],
             "volume20": volume[-21:-1].mean(),
         }
-        evidence = {name: round(float(value), 6) for name, value in evidence.items()}
+        evidence = plain(evidence)
         e = evidence
         checks = {
             "price above EMA200": e["close"] > e["ema200"],

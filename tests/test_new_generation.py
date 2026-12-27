@@ -138,7 +138,7 @@ def invented():
 def data(tmp_path):
     folder = tmp_path / "okx"
     folder.mkdir()
-    for pair in ("BTC/USDT", "ETH/USDT"):
+    for pair in Limits.pairs:
         get_datahandler(folder, "feather").ohlcv_store(pair, "1h", invented(), CandleType.SPOT)
     return folder
 
