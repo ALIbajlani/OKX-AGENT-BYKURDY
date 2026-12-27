@@ -7,15 +7,17 @@
 *.pem
 *.key
 
-# Runtime and market data
-user_data/data/*
+# Market data, the journal, the adviser's kept answers and the backtest results are kept in Git,
+# so that a second computer has them. They hold prices and pretend trades, and no secret.
+# The raw trade files stay out: 21 GB, and GitHub takes no file above 100 MB.
+user_data/data/okx_raw/*-trades-*.csv
 user_data/logs/*
-user_data/backtest_results/
 user_data/hyperopt_results/
 user_data/plot/
-!user_data/data/.gitkeep
 !user_data/logs/.gitkeep
-*.sqlite*
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 *.log
 
 # Python
