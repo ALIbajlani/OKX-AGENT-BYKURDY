@@ -1,0 +1,3 @@
+# Direct dependencies. Exact versions of everything: requirements.lock.txt
+freqtrade @ git+https://github.com/freqtrade/freqtrade@2026.11
+pytest

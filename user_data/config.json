@@ -1,0 +1,40 @@
+{
+    "$schema": "https://schema.freqtrade.io/schema.json",
+    "bot_name": "okx-agent-paper",
+    "dry_run": true,
+    "dry_run_wallet": 1000,
+    "initial_state": "running",
+    "force_entry_enable": false,
+    "trading_mode": "spot",
+    "margin_mode": "",
+    "stake_currency": "USDT",
+    "stake_amount": 50,
+    "max_open_trades": 3,
+    "tradable_balance_ratio": 0.99,
+    "timeframe": "1h",
+    "cancel_open_orders_on_exit": false,
+    "unfilledtimeout": {
+        "entry": 10,
+        "exit": 10,
+        "exit_timeout_count": 0,
+        "unit": "minutes"
+    },
+    "entry_pricing": {
+        "price_side": "same",
+        "use_order_book": true,
+        "order_book_top": 1
+    },
+    "exit_pricing": {
+        "price_side": "same",
+        "use_order_book": true,
+        "order_book_top": 1
+    },
+    "exchange": {
+        "name": "okx",
+        "pair_whitelist": ["BTC/USDT", "ETH/USDT"],
+        "pair_blacklist": []
+    },
+    "pairlists": [{ "method": "StaticPairList" }],
+    "telegram": { "enabled": false, "token": "", "chat_id": "" },
+    "internals": { "process_throttle_secs": 5 }
+}

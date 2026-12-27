@@ -1,0 +1,69 @@
+import zipfile
+
+import pandas as pd
+import pytest
+
+from okx_agent.import_okx import import_folder
+from okx_agent.market_data import LocalOkxCandles
+
+
+START = 1_767_225_600_000  # 2026-01-01 00:00 UTC
+HEADER = "instrument_name,open,high,low,close,vol,vol_ccy,vol_quote,open_time,confirm\n"
+
+
+def minute(number, price=100.0, volume=1.0, confirm=1):
+    values = (price, price + 1, price - 1, price + 0.5, volume, 0, 0, START + number * 60_000, confirm)
+    return "BTC-USDT," + ",".join(map(str, values)) + "\n"
+
+
+def write(folder, name, rows):
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text(HEADER + "".join(rows))
+
+
+def test_minutes_become_hours_across_csv_and_zip(tmp_path):
+    raw, target = tmp_path / "raw", tmp_path / "okx"
+    write(raw, "a.csv", [minute(n, 100 + n) for n in range(60)])
+    with zipfile.ZipFile(raw / "b.zip", "w") as archive:
+        archive.writestr("b.csv", HEADER + "".join(minute(n, 200.0, 2.0) for n in range(60, 120)))
+    import_folder(raw, target)
+
+    candles = LocalOkxCandles(target).candles("BTC/USDT", "1h")
+    assert candles["date"].tolist() == list(pd.date_range("2026-01-01", periods=2, freq="h", tz="UTC"))
+    assert candles.iloc[0][["open", "high", "low", "close", "volume"]].tolist() == [100, 160, 99, 159.5, 60]
+    assert candles.iloc[1]["volume"] == 120
+
+
+def test_incomplete_and_unconfirmed_hours_are_left_out(tmp_path):
+    rows = [minute(n) for n in range(60)]
+    rows += [minute(n) for n in range(60, 119)]  # one minute missing
+    rows += [minute(n, confirm=int(n != 179)) for n in range(120, 180)]  # still open
+    write(tmp_path / "raw", "a.csv", rows)
+    assert len(import_folder(tmp_path / "raw", tmp_path / "okx")["BTC/USDT"]) == 1
+
+
+def test_the_same_file_twice_is_harmless(tmp_path):
+    rows = [minute(n) for n in range(60)]
+    write(tmp_path / "raw", "a.csv", rows)
+    write(tmp_path / "raw", "copy.csv", rows)
+    assert import_folder(tmp_path / "raw", tmp_path / "okx")["BTC/USDT"]["volume"].tolist() == [60]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (HEADER + minute(0) + minute(0, 500.0) + minute(1), "disagree"),
+        (HEADER + minute(0).replace("101.0", "50.0") + minute(1), "impossible"),
+        (HEADER + minute(0).replace("00000,1\n", "00,1\n"), "milliseconds"),
+        ("instrument_name,trade_id,side,price,size,created_time\nBTC-USDT,1,buy,1,1,1\n", "no column"),
+    ],
+)
+def test_bad_files_are_refused(tmp_path, text, message):
+    (tmp_path / "bad.csv").write_text(text)
+    with pytest.raises(ValueError, match=message):
+        import_folder(tmp_path, tmp_path / "okx")
+
+
+def test_an_empty_folder_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        import_folder(tmp_path, tmp_path / "okx")

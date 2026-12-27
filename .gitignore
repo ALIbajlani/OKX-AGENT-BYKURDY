@@ -1,0 +1,25 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.local.json
+*secret*.json
+*.pem
+*.key
+
+# Runtime and market data
+user_data/data/*
+user_data/logs/*
+user_data/backtest_results/
+user_data/hyperopt_results/
+user_data/plot/
+!user_data/data/.gitkeep
+!user_data/logs/.gitkeep
+*.sqlite*
+*.log
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
