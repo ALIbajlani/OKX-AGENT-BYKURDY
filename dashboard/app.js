@@ -66,6 +66,14 @@ CHECKS['basis-trend-v1'] = {
   'basis: not known for this hour': [T('الفرق بين العقد والعملة: غير معروف لهذه الساعة، فلا شراء', 'The gap between the swap and the coin: not known for this hour, so nothing is bought'), null, null, 'against'],
   'basis: the swap is cheaper than the coin': [T('العقد أرخص من العملة نفسها', 'The swap is cheaper than the coin itself'), 'basis_pct', null, 'note'],
 };
+// The baseline's checks, then a language model that may object. Its own sentence is shown under them.
+CHECKS['adviser-trend-v1'] = {
+  ...CHECKS['rules-v2'],
+  'adviser was heard': [T('المستشار (نموذج ذكاء اصطناعي) أجاب', 'The adviser (an AI model) answered')],
+  'adviser does not object': [T('المستشار لا يعترض على الشراء', 'The adviser does not object to the purchase')],
+  'adviser: not heard': [T('المستشار لم يُسمع، فلا شراء', 'The adviser was not heard, so nothing is bought'), null, null, 'against'],
+};
+const ADVISED = 'adviser-trend-v1';
 // The exit study buys as the baseline does, so it shows the baseline's checks.
 CHECKS['trail-exit-v1'] = CHECKS['time-exit-v1'] = CHECKS['rules-v2'];
 // The same rule read from four-hour candles: its lengths are the same stretches of time.
@@ -83,6 +91,7 @@ const SIGNALS = {
   'squeeze-breakout-v1': T('لأن السعر عاد تحت متوسط 20 ساعة', 'because the price closed back below its 20-hour average'),
   'funding-trend-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
   'basis-trend-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
+  'adviser-trend-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
   'time-exit-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
   'rules-v2-4h': T('لأن شمعة 4 ساعات أغلقت تحت أدنى إغلاق في يومين', 'because a four-hour candle closed below the lowest close of two days'),
   'trail-exit-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين، أو تراجع عن قمة الأسبوع بمقدار حركة يوم معتاد', 'because the price closed below its lowest close of two days, or fell a usual day\'s range below the week\'s top'),
@@ -359,7 +368,9 @@ function flowPanes(t) {
       T(`أسعار ${named} الحقيقية من OKX، محفوظة على جهازك.`, `Real ${named} prices from OKX, kept on your computer.`)),
     step('eye', T('المحلل يقترح', 'Analyst'), band(area('0,0 100,0 100,100 0,100', full)),
       plural(data.decisions.length, ['اقتراح شراء واحد', 'اقتراحا شراء', 'اقتراحات شراء', 'اقتراح شراء', 'اقتراح شراء'], ['proposal to buy', 'proposals to buy']),
-      T('يفحص شروطه كل ساعة. هو قواعد ثابتة حتى الآن، وليس ذكاءً اصطناعياً.', 'Checks its conditions every hour. For now it is fixed rules, not an AI model.')),
+      data.decisions.some((d) => d.analyst === ADVISED)
+        ? T('قواعد ثابتة تفحص شروطها كل ساعة، ومعها نموذج ذكاء اصطناعي مستشاراً: يعترض على الشراء فقط.', 'Fixed rules check their conditions every hour, and an AI model advises them: it can only object to a purchase.')
+        : T('يفحص شروطه كل ساعة. هو قواعد ثابتة، وليس ذكاءً اصطناعياً.', 'Checks its conditions every hour. It is fixed rules, not an AI model.')),
     step('gate', T('المخاطر تقرر', 'Risk layer'),
       band(area(`0,0 100,${a} 100,${b} 0,100`, full), area(`0,0 100,0 100,${a}`, '#a9c6a8'), area(`0,100 100,100 100,${b}`, '#a9c6a8')),
       T(`رفضت ${whole(t.refused)} وقبلت ${whole(t.bought.length)}`, `Refused ${whole(t.refused)}, accepted ${whole(t.bought.length)}`),
@@ -531,6 +542,11 @@ function detail(d) {
   const count = checks.length, passed = checks.filter(([key]) => d.passed.includes(key)).length;
   const figures = (one, two) => one in d.evidence ? (two ? T(`${number(one)} مقابل ${number(two)}`, `${number(one)} against ${number(two)}`) : number(one)) : '';
   const team = TEAMS[d.passed[0]], e = d.evidence;
+  // The adviser's own sentence, in the page's language where it gave one. It goes in as text, never as markup.
+  const voiced = d.passed.map((x) => /^adviser (objects|says): (.*)$/.exec(x)).find(Boolean);
+  const [english, arabic] = voiced ? voiced[2].split(' [ar] ') : [];
+  const sentence = voiced ? h('li', {}, icon(voiced[1] === 'objects' ? 'no' : 'yes', voiced[1] === 'objects' ? 'loss' : 'win'),
+    h('span', {}, voiced[1] === 'objects' ? T('اعتراض المستشار: ', 'The adviser objects: ') : T('قال المستشار: ', 'The adviser said: '), T(arabic || english, english))) : null;
   const debate = team && 'bull' in e ? h('p', {}, T(`اختار المدير ${team}. حجة الشراء وزنها ${plain(e.bull)}. خصم المتشائم ${plain(e.bear)} والناقد ${plain(e.critic)}، فصارت الثقة ${plain(d.confidence)}.`,
     `The meta-agent seated ${team}. The case for buying weighed ${plain(e.bull)}. The bear took off ${plain(e.bear)} and the critic ${plain(e.critic)}, which left a confidence of ${plain(d.confidence)}.`),
   e.remembered ? T(` اللجنة تتذكر ${whole(e.remembered)} من دخولاتها السابقة في هذه العملة.`, ` The committee remembers ${whole(e.remembered)} of its earlier entries on this coin.`) : null) : null;
@@ -541,7 +557,7 @@ function detail(d) {
         const ok = d.passed.includes(key);
         return h('li', {}, icon(ok ? 'yes' : 'no', ok ? 'win' : 'loss'), h('span', {}, text, h('span', { class: 'muted' }, ok ? T('، نعم', ': yes') : T('، لا', ': no'))),
           h('span', { class: 'num muted' }, figures(one, two)));
-      }), objections.map(([, [text, one, two, kind]]) => h('li', {}, kind === 'note' ? icon('yes', 'win') : icon('no', 'loss'), h('span', {}, text), h('span', { class: 'num muted' }, one ? figures(one, two) : '')))),
+      }), objections.map(([, [text, one, two, kind]]) => h('li', {}, kind === 'note' ? icon('yes', 'win') : icon('no', 'loss'), h('span', {}, text), h('span', { class: 'num muted' }, one ? figures(one, two) : ''))), sentence),
       debate),
     h('div', { class: `verdict ${d.approved ? 'win' : 'loss'}` }, h('h3', { class: 'row' }, icon(d.approved ? 'yes' : 'no'),
       d.approved ? T('طبقة المخاطر: مقبول', 'Risk layer: accepted') : T('طبقة المخاطر: مرفوض', 'Risk layer: refused')),
@@ -774,7 +790,9 @@ function statusPane() {
     line('yes', 'win', T('الاختبار على أسعار سابقة', 'Testing on past prices'), T('يعمل دون إنترنت، وهو مصدر كل ما في هذه الصفحة.', 'Works without the internet. It is where this page comes from.')),
     data.available.dry_run ? line('yes', 'win', T('التداول التجريبي المباشر', 'Live paper trading'), T('توجد قرارات مسجلة. اخترها من أعلى الصفحة.', 'It has recorded decisions. Choose it at the top of the page.'))
       : line('wait', '', T('التداول التجريبي المباشر', 'Live paper trading'), T('لم يبدأ بعد. يحتاج إلى أسعار OKX المباشرة.', 'Not started yet. It needs live prices from OKX.'), h('div', { class: 'wrap', style: 'margin-block-start:8px' }, check, answer)),
-    line('wait', '', T('نموذج ذكاء اصطناعي', 'An AI model'), T('غير موصول بعد. المحلل الحالي قواعد ثابتة.', 'Not connected yet. The analyst is a set of fixed rules.')),
+    data.decisions.some((d) => d.analyst === ADVISED)
+      ? line('yes', 'win', T('نموذج ذكاء اصطناعي', 'An AI model'), T('مستشار في هذا التشغيل: يعترض على الشراء فقط. لا يقترح ولا ينفذ، وطبقة المخاطر تحكم بعده.', 'It advises in this run and can only object to a purchase. It proposes and places nothing, and the risk layer rules after it.'))
+      : line('wait', '', T('نموذج ذكاء اصطناعي', 'An AI model'), T('غير مستخدم في هذا التشغيل. المحلل قواعد ثابتة.', 'Not used in this run. The analyst is a set of fixed rules.')),
     data.halted ? line('no', 'loss', T('زر الإيقاف: الشراء موقوف', 'Kill switch: buying is off'), T('لن يشتري الوكيل شيئاً حتى تعيد تشغيله بالأمر:', 'The agent buys nothing until you switch it back on with:'), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\kill.ps1 -Off'))
       : line('yes', 'win', T('زر الإيقاف: الشراء مسموح', 'Kill switch: buying is allowed'), T('لإيقاف كل شراء جديد فوراً شغّل:', 'To stop every new purchase at once, run:'), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\kill.ps1')),
     data.incidents.count ? line('wait', '', T(`تدخّلت الحمايات ${times(data.incidents.count)}`, `Safeguards had to act ${times(data.incidents.count)}`), T('آخر مرة:', 'Last time:'), h('code', { class: 'command' }, `${data.incidents.recent[0].time.slice(0, 16).replace('T', ' ')} · ${data.incidents.recent[0].source}: ${data.incidents.recent[0].what}`))

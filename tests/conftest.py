@@ -1,11 +1,25 @@
 import pytest
 
-from okx_agent import journal, risk
+from okx_agent import adviser, journal, risk
 
 
 @pytest.fixture(autouse=True)
 def own_files(tmp_path, monkeypatch):
-    """No test may read or write the real journal, kill switch or local limits."""
+    """No test may read or write the real journal, kill switch, local limits or kept answers of the adviser."""
     monkeypatch.setattr(journal, "JOURNAL", tmp_path / "decisions.sqlite")
     monkeypatch.setattr(risk, "STOP", tmp_path / "STOP")
     monkeypatch.setattr(risk, "LOCAL", tmp_path / "risk.local.json")
+    monkeypatch.setattr(adviser, "ANSWERS", tmp_path / "advice.sqlite")
+    monkeypatch.setattr(adviser, "asked", 0)
+    monkeypatch.setattr(adviser, "quiet_until", 0.0)
+    monkeypatch.setattr(adviser, "told", set())
+
+
+@pytest.fixture(autouse=True)
+def no_model(monkeypatch):
+    """No test may ask the real model: it costs money. A test that needs an answer puts its own `send` in place."""
+
+    def refuse(*_):
+        raise AssertionError("a test tried to ask the real model")
+
+    monkeypatch.setattr(adviser, "send", refuse)
