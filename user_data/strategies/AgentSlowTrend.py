@@ -1,15 +1,14 @@
-"""A second set of rules for the agent: fewer and slower trades. Experimental, not proven profitable.
+"""BASELINE, kept for comparison only. The second rules of the agent (rules-v2): fewer and slower trades.
 
-The first rules lost on four trades in five, almost all of them closed within a day, and costs took
-the rest. These wait for a new one-week high in a rising market and leave only at a two-day low.
-The risk gate, the limits and the journal are those of AgentStrategy, unchanged.
+They wait for a new one-week high in a rising market and leave at a two-day low. On the studied
+period they gained a little, from two of its four quarters, and nothing that chance cannot explain.
 """
 
 import talib
-from AgentStrategy import AgentStrategy
 from pandas import DataFrame
 
 from okx_agent.analyst import WINDOW, Proposal
+from okx_agent.gated import GatedStrategy
 
 
 TREND, DAY, WEEK, TWO_DAYS = 200, 24, 168, 48  # hours
@@ -46,8 +45,5 @@ class SlowTrendAnalyst:
         return Proposal(pair, candle, action, len(passed) / len(checks), "; ".join(passed) or "no check passed", evidence)
 
 
-class AgentSlowTrend(AgentStrategy):
-    def bot_start(self, **kwargs) -> None:
-        super().bot_start(**kwargs)
-        self.analyst = SlowTrendAnalyst()
-        self.journal.analyst = self.analyst.name
+class AgentSlowTrend(GatedStrategy):
+    analysts = (SlowTrendAnalyst,)

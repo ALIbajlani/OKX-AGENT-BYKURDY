@@ -5,7 +5,17 @@ import talib
 from pandas import DataFrame, Series
 
 
-TREND, DAY, USUAL = 200, 24, 720  # hours: the long average, its slope, and what volatility is compared with
+TREND, DAY, WEEK, USUAL = 200, 24, 168, 720  # hours: the long average, its slope, and what swings are compared with
+
+
+def reach(candles: DataFrame) -> Series:
+    """How far the price usually travels in a day, as a share of the price.
+
+    The distance from the lowest to the highest price of each 24 hours, and of those the middle
+    one of the last week. Empty until there is a week and a day of past.
+    """
+    day = (candles["high"].rolling(DAY).max() - candles["low"].rolling(DAY).min()) / candles["close"]
+    return day.rolling(WEEK).median()
 
 
 def label(candles: DataFrame) -> Series:

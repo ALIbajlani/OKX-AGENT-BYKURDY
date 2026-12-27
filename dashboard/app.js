@@ -7,12 +7,60 @@ const HOUR = 3600e3;
 
 /* ---------- words ---------- */
 
+const ABOVE_200 = [T('السعر فوق متوسط 200 ساعة', 'Price above its 200-hour average'), 'close', 'ema200'];
+const WEEK_HIGH = [T('السعر أعلى من أعلى إغلاق في أسبوع', 'Price above the highest close of the week'), 'close', 'high168'];
+// What each analyst checks, by the names it writes into the journal.
 const CHECKS = {
-  'price above EMA200': [T('السعر فوق متوسط 200 ساعة', 'Price above its 200-hour average'), 'close', 'ema200'],
-  'EMA20 above EMA50': [T('متوسط 20 ساعة فوق متوسط 50 ساعة', '20-hour average above the 50-hour one'), 'ema20', 'ema50'],
-  'RSI between 50 and 70': [T('قوة الحركة (RSI) بين 50 و70', 'Strength of the move (RSI) between 50 and 70'), 'rsi14'],
-  'price above the last 20 closes': [T('السعر أعلى من آخر 20 ساعة', 'Price above the last 20 hours'), 'close', 'high20'],
-  'volume above its 20-hour mean': [T('حجم التداول فوق معدل 20 ساعة', 'Trading volume above its 20-hour mean'), 'volume', 'volume20'],
+  'rules-v1': {
+    'price above EMA200': ABOVE_200,
+    'EMA20 above EMA50': [T('متوسط 20 ساعة فوق متوسط 50 ساعة', '20-hour average above the 50-hour one'), 'ema20', 'ema50'],
+    'RSI between 50 and 70': [T('قوة الحركة (RSI) بين 50 و70', 'Strength of the move (RSI) between 50 and 70'), 'rsi14'],
+    'price above the last 20 closes': [T('السعر أعلى من آخر 20 ساعة', 'Price above the last 20 hours'), 'close', 'high20'],
+    'volume above its 20-hour mean': [T('حجم التداول فوق معدل 20 ساعة', 'Trading volume above its 20-hour mean'), 'volume', 'volume20'],
+  },
+  'rules-v2': {
+    'price above EMA200': ABOVE_200,
+    'EMA200 above its value a day ago': [T('متوسط 200 ساعة أعلى مما كان قبل يوم', 'The 200-hour average is higher than a day ago'), 'ema200', 'ema200_day_ago'],
+    'close above the highest close of the last 168 hours': WEEK_HIGH,
+  },
+  'regime-trend-v1': {
+    'the market is rising': [T('السوق صاعد: السعر فوق متوسط 200 ساعة والمتوسط يرتفع', 'The market is rising: price above its 200-hour average, and that average climbs')],
+    'close above the highest close of the last 168 hours': WEEK_HIGH,
+  },
+  'squeeze-breakout-v1': {
+    'a squeeze in the last 12 hours': [T('هدوء غير معتاد في الأسعار خلال آخر 12 ساعة', 'An unusually quiet stretch in the last 12 hours')],
+    'close above the upper band': [T('السعر خرج فوق حدّه الأعلى المعتاد', 'Price broke above its usual upper bound'), 'close', 'upper20'],
+    'volume at least 1.5 times its 24-hour mean': [T('حجم التداول مرة ونصف معدل 24 ساعة على الأقل', 'Volume at least 1.5 times its 24-hour mean'), 'volume', 'volume24'],
+    'a day\'s turnover at least half the usual': [T('تداول اليوم نصف المعتاد على الأقل', 'The day\'s trading is at least half the usual'), 'turnover24', 'turnover_usual'],
+    'the market is not falling': [T('السوق ليس هابطاً', 'The market is not falling')],
+  },
+  // The committee: what its specialists found for buying, then what its bear and its critic objected.
+  'committee-v1': {
+    'new week high': WEEK_HIGH,
+    '50-hour average above the 200-hour': [T('متوسط 50 ساعة فوق متوسط 200 ساعة', 'The 50-hour average is above the 200-hour one'), 'ema50', 'ema200'],
+    'higher than a day ago': [T('السعر أعلى مما كان قبل يوم', 'Price higher than a day ago'), 'close', 'close24'],
+    'market rising': [T('السوق صاعد', 'The market is rising')],
+    'buyers closed the hours high': [T('الساعات أغلقت قرب أعلاها، أي أن المشترين أقوى', 'The hours closed near their tops, so buyers were stronger')],
+    'volume above its 24-hour mean': [T('حجم التداول فوق معدل 24 ساعة', 'Volume above its 24-hour mean'), 'volume', 'volume24'],
+    'a day\'s trading at least the usual': [T('تداول اليوم لا يقل عن المعتاد', 'The day\'s trading is at least the usual'), 'turnover24', 'turnover_usual'],
+    'bear: stretched far above its long average': [T('المتشائم: السعر ابتعد كثيراً فوق متوسطه الطويل', 'Bear: the price is stretched far above its long average'), 'close', 'ema200', 'against'],
+    'bear: the hour closed in the lower half of its range': [T('المتشائم: الساعة أغلقت في النصف الأدنى من مداها', 'Bear: the hour closed in the lower half of its range'), null, null, 'against'],
+    'critic: an entry failed in the last three days': [T('الناقد: دخول سابق فشل خلال آخر ثلاثة أيام', 'Critic: an earlier entry failed in the last three days'), 'failed72', null, 'against'],
+    'critic: its recent entries on this coin lost on average': [T('الناقد: دخولاته الأخيرة في هذه العملة خسرت في المتوسط', 'Critic: its recent entries on this coin lost on average'), null, null, 'against'],
+  },
+};
+// Who the committee's meta-agent seated, by the name it writes first.
+const TEAMS = {
+  'team trend': T('فريق الاتجاه، لسوق صاعد هادئ', 'the trend team, for a rising, calm market'),
+  'team cautious trend': T('فريق الاتجاه الحذر، لسوق صاعد متقلب', 'the cautious trend team, for a rising, wild market'),
+};
+// Why each analyst leaves a trade.
+const SIGNALS = {
+  'rules-v1': T('لأن السعر نزل تحت متوسط 50 ساعة', 'because the price fell below its 50-hour average'),
+  'rules-v2': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
+  'regime-trend-v1': T('لأن السعر تراجع عن قمة الأسبوع بمقدار حركة يوم معتاد، أو لأن السوق انقلب هابطاً', 'because the price fell a usual day\'s range below the week\'s top, or the market turned down'),
+  'squeeze-breakout-v1': T('لأن السعر عاد تحت متوسط 20 ساعة', 'because the price closed back below its 20-hour average'),
+  'committee-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين، أو لأن السوق انقلب هابطاً', 'because the price closed below its lowest close of two days, or the market turned down'),
 };
 const REFUSALS = {
   'confidence too low': T('الشروط المتحققة أقل من الحد المطلوب', 'Too few of the checks passed'),
@@ -27,10 +75,13 @@ const REFUSALS = {
   'buying is switched off': T('الشراء موقوف بزر الإيقاف', 'Buying is switched off by the kill switch'),
   'market data has gaps': T('بيانات الأسعار ناقصة', 'The price data has gaps'),
   'total exposure over the limit': T('مجموع الصفقات المفتوحة يتجاوز الحد', 'All open trades together would pass the limit'),
+  'the market moves too little to cover costs': T('حركة السوق اليومية المعتادة أصغر من أن تغطي التكاليف', 'The market\'s usual day is too small to cover the costs'),
+  'stake above what this market allows': T('المبلغ أكبر مما يسمح به تقلب السوق الآن', 'The amount is more than this swinging market allows'),
+  'linked pairs together over the limit': T('العملات المترابطة معاً تتجاوز حدّها', 'Coins that move together would pass their limit'),
   'proposal is stale or from the future': T('الاقتراح قديم أو توقيته خاطئ', 'The proposal is old or has a wrong time'),
 };
 const EXITS = {
-  exit_signal: T('لأن السعر نزل تحت متوسط 50 ساعة', 'because the price fell below its 50-hour average'),
+  exit_signal: T('لأن قواعد المحلل قالت اخرج', 'because the analyst\'s rules said to leave'),
   stop_loss: T('لأن السعر وصل إلى وقف الخسارة', 'because the price reached the stop loss'),
   force_exit: T('لأن الاختبار انتهى', 'because the test ended'),
 };
@@ -254,6 +305,7 @@ function answerPane(t) {
       : T(`لو اشتريت ${whole(data.limits.max_stake)}\u00a0USDT من كل عملة واحتفظت بها، لربحت ${h1}\u00a0USDT. `, `Buying ${whole(data.limits.max_stake)}\u00a0USDT of each coin and holding would have gained ${h1}\u00a0USDT. `));
   }
   text.push(T('فترة واحدة لا تثبت أن أي طريقة أفضل.', 'One period does not prove that either way is better.'));
+  if (t.closed.length) text.push(T(' الرقم هنا بعد الرسوم فقط. قسم التجارب في الأسفل يخصم أيضاً الانزلاق السعري، فنتيجته أدنى قليلاً.', ' This figure is after fees only. The experiments below also take off slippage, so their result is a little lower.'));
   return h('section', { class: 'answer' },
     h('h1', {}, T(`جرّب الوكيل ${trades(t.closed.length)} بمال وهمي، ${outcome}`, `The agent tried ${trades(t.closed.length)} with pretend money ${outcome}`)),
     h('p', {}, text));
@@ -275,7 +327,7 @@ function flowPanes(t) {
       T('أسعار بيتكوين وإيثريوم الحقيقية من OKX، محفوظة على جهازك.', 'Real Bitcoin and Ethereum prices from OKX, kept on your computer.')),
     step('eye', T('المحلل يقترح', 'Analyst'), band(area('0,0 100,0 100,100 0,100', full)),
       plural(data.decisions.length, ['اقتراح شراء واحد', 'اقتراحا شراء', 'اقتراحات شراء', 'اقتراح شراء', 'اقتراح شراء'], ['proposal to buy', 'proposals to buy']),
-      T('يفحص خمسة شروط كل ساعة. هو قواعد ثابتة حتى الآن، وليس ذكاءً اصطناعياً.', 'Checks five conditions every hour. For now it is fixed rules, not an AI model.')),
+      T('يفحص شروطه كل ساعة. هو قواعد ثابتة حتى الآن، وليس ذكاءً اصطناعياً.', 'Checks its conditions every hour. For now it is fixed rules, not an AI model.')),
     step('gate', T('المخاطر تقرر', 'Risk layer'),
       band(area(`0,0 100,${a} 100,${b} 0,100`, full), area(`0,0 100,0 100,${a}`, '#a9c6a8'), area(`0,100 100,100 100,${b}`, '#a9c6a8')),
       T(`رفضت ${whole(t.refused)} وقبلت ${whole(t.bought.length)}`, `Refused ${whole(t.refused)}, accepted ${whole(t.bought.length)}`),
@@ -333,7 +385,7 @@ function totalPane(t) {
   return h('section', {},
     h('h2', {}, T('كيف تغيّرت النتيجة مع الوقت؟', 'How did the result change over time?')),
     h('div', { class: 'wrap muted' },
-      h('span', { class: 'row' }, h('i', { class: 'sw solid' }), T('الوكيل، بعد خصم التكلفة، للصفقات المغلقة', 'The agent, after costs, closed trades')),
+      h('span', { class: 'row' }, h('i', { class: 'sw solid' }), T('الوكيل، بعد الرسوم وقبل الانزلاق السعري، للصفقات المغلقة', 'The agent, after fees and before slippage, closed trades')),
       t.hold.length ? h('span', { class: 'row' }, h('i', { class: 'sw dash' }), T('شراء العملتين والاحتفاظ بهما، دون تكلفة', 'Buying both coins and holding, without costs')) : null),
     picture,
     h('details', {}, h('summary', {}, T('الأرقام شهراً بشهر', 'The figures month by month')),
@@ -434,19 +486,30 @@ function detail(d) {
   if (!d.approved) story = T('اقترح المحلل الشراء، ورفضته طبقة المخاطر. لم يحدث شيء.', 'The analyst proposed to buy and the risk layer refused. Nothing happened.');
   else if (d.profit === null) story = T('اشترى بمال وهمي، والصفقة ما زالت مفتوحة.', 'It bought with pretend money and the trade is still open.');
   else {
-    const why = EXITS[d.exit] ?? `(${d.exit})`;
+    const why = (d.exit === 'exit_signal' && SIGNALS[d.analyst]) || EXITS[d.exit] || `(${d.exit})`;
     story = d.profit > 0 ? T(`اشترى بمال وهمي، وباع بعد ${after}، وربح ${amount}\u00a0USDT، ${why}.`, `It bought with pretend money, sold after ${after} and gained ${amount}\u00a0USDT, ${why}.`)
       : T(`اشترى بمال وهمي، وباع بعد ${after}، وخسر ${amount}\u00a0USDT، ${why}.`, `It bought with pretend money, sold after ${after} and lost ${amount}\u00a0USDT, ${why}.`);
   }
   const number = (name) => format({ maximumFractionDigits: d.evidence[name] < 10000 ? 1 : 0 })(d.evidence[name]);
+  // An analyst this page does not know is shown by the names it wrote itself.
+  const known = Object.entries(CHECKS[d.analyst] ?? Object.fromEntries(d.passed.map((x) => [x, [x]])));
+  // Reasons to buy are checks that passed or not. Objections are listed only where one was raised.
+  const checks = known.filter(([, x]) => x[3] !== 'against'), objections = known.filter(([key, x]) => x[3] === 'against' && d.passed.includes(key));
+  const count = checks.length, passed = checks.filter(([key]) => d.passed.includes(key)).length;
+  const figures = (one, two) => one in d.evidence ? (two ? T(`${number(one)} مقابل ${number(two)}`, `${number(one)} against ${number(two)}`) : number(one)) : '';
+  const team = TEAMS[d.passed[0]], e = d.evidence;
+  const debate = team && 'bull' in e ? h('p', {}, T(`اختار المدير ${team}. حجة الشراء وزنها ${plain(e.bull)}. خصم المتشائم ${plain(e.bear)} والناقد ${plain(e.critic)}، فصارت الثقة ${plain(d.confidence)}.`,
+    `The meta-agent seated ${team}. The case for buying weighed ${plain(e.bull)}. The bear took off ${plain(e.bear)} and the critic ${plain(e.critic)}, which left a confidence of ${plain(d.confidence)}.`),
+  e.remembered ? T(` اللجنة تتذكر ${whole(e.remembered)} من دخولاتها السابقة في هذه العملة.`, ` The committee remembers ${whole(e.remembered)} of its earlier entries on this coin.`) : null) : null;
   return [
     h('div', {}, h('h2', {}, T(`${coin(d.pair)}، ${moment(d.time)}`, `${coin(d.pair)}, ${moment(d.time)}`)), h('p', {}, story)),
-    h('div', {}, h('h3', {}, T(`ماذا رأى المحلل؟ تحقق ${whole(d.passed.length)} من 5`, `What did the analyst see? ${whole(d.passed.length)} of 5 passed`)),
-      h('ul', { class: 'checks' }, Object.entries(CHECKS).map(([key, [text, one, two]]) => {
+    h('div', {}, h('h3', {}, T(`ماذا رأى المحلل؟ تحقق ${whole(passed)} من ${whole(count)}`, `What did the analyst see? ${whole(passed)} of ${whole(count)} passed`)),
+      h('ul', { class: 'checks' }, checks.map(([key, [text, one, two]]) => {
         const ok = d.passed.includes(key);
         return h('li', {}, icon(ok ? 'yes' : 'no', ok ? 'win' : 'loss'), h('span', {}, text, h('span', { class: 'muted' }, ok ? T('، نعم', ': yes') : T('، لا', ': no'))),
-          h('span', { class: 'num muted' }, one in d.evidence ? (two ? T(`${number(one)} مقابل ${number(two)}`, `${number(one)} against ${number(two)}`) : number(one)) : ''));
-      }))),
+          h('span', { class: 'num muted' }, figures(one, two)));
+      }), objections.map(([, [text, one, two]]) => h('li', {}, icon('no', 'loss'), h('span', {}, text), h('span', { class: 'num muted' }, one ? figures(one, two) : '')))),
+      debate),
     h('div', { class: `verdict ${d.approved ? 'win' : 'loss'}` }, h('h3', { class: 'row' }, icon(d.approved ? 'yes' : 'no'),
       d.approved ? T('طبقة المخاطر: مقبول', 'Risk layer: accepted') : T('طبقة المخاطر: مرفوض', 'Risk layer: refused')),
     d.approved ? h('p', {}, T(`كل الحدود محترمة. أقصى خسارة مخططة نحو ${plain(data.limits.max_stake * (data.limits.stop_loss + data.cost))}\u00a0USDT.`, `Every limit was respected. Planned largest loss: about ${plain(data.limits.max_stake * (data.limits.stop_loss + data.cost))}\u00a0USDT.`))
@@ -534,6 +597,9 @@ function limitsPane(t) {
     [T('الصفقات المفتوحة معاً', 'Trades open at once'), whole(l.max_open_trades), (refusals['too many open trades'] ?? 0) + (refusals['already holding this pair'] ?? 0)],
     [T('مبلغ الصفقة', 'Amount of one trade'), `${whole(l.max_stake)}\u00a0USDT`, refusals['stake outside the limit']],
     [T('مجموع الصفقات المفتوحة', 'All open trades together'), `${whole(l.max_exposure)}\u00a0USDT`, refusals['total exposure over the limit']],
+    [T('حركة اليوم المعتادة، لتغطي التكاليف', 'Usual day\'s range, to cover the costs'), T(`${percent(l.least_reach)} على الأقل`, `at least ${percent(l.least_reach)}`), refusals['the market moves too little to cover costs']],
+    [T('المبلغ حسب تقلب السوق', 'Amount for how much the market swings'), T(`من ${whole(l.min_stake)} إلى ${whole(l.max_stake)}\u00a0USDT`, `${whole(l.min_stake)} to ${whole(l.max_stake)}\u00a0USDT`), refusals['stake above what this market allows']],
+    [T('العملات المترابطة معاً', 'Coins that move together'), `${whole(l.max_linked_exposure)}\u00a0USDT`, refusals['linked pairs together over the limit']],
     [T('الخسارة في اليوم', 'Loss in one day'), `${whole(l.max_daily_loss)}\u00a0USDT`, refusals['daily loss limit reached']],
     [T('التراجع عن أفضل نتيجة', 'Drop from the best result'), `${whole(l.max_drawdown)}\u00a0USDT`, refusals['drawdown limit reached']],
   ].map(([a, b, c]) => [a, b, c ?? 0]).sort((a, b) => b[2] - a[2]);
@@ -611,15 +677,19 @@ function experimentsPane() {
     h('h3', {}, T(`التجربة ${whole(newest.id)}: ما مدى متانة النتيجة؟`, `Experiment ${whole(newest.id)}: how solid is the result?`)),
     h('ul', { class: 'ranges' }, [[T('فترة الدراسة', 'Studied period'), newest.train], [T('الفترة المقفلة', 'Kept-aside period'), newest.test]].map(([name, part]) => {
       const edges = part.interval;
-      const rate = (x) => h('bdi', { dir: 'ltr' }, share2(x)), side = data.cost / 2; // data.cost is for both sides
+      const rate = (x) => h('bdi', { dir: 'ltr' }, share2(x)), side = part.paid ?? data.cost / 2; // what it paid a side; data.cost is the fee for both sides
       const usdt = (x) => [h('bdi', { dir: 'ltr' }, signed(x)), '\u00a0USDT'];
       const line = (...parts) => h('span', { class: 'line' }, parts);
       // What the same trades would have needed, and what is left without the few best ones.
       const edge = part.breakeven, paid = `${plain(part.costs ?? 0)}\u00a0USDT`;
+      const slipped = part.slippage === undefined ? T('، والانزلاق السعري غير محسوب فيها', ', slippage not counted') : T(`، منها ${plain(part.slippage)}\u00a0USDT انزلاق سعري`, `, ${plain(part.slippage)}\u00a0USDT of it slippage`);
       const cost = edge === null || edge === undefined ? null
-        : edge <= 0 ? line(T(`دفعت ${paid} تكاليف، وتخسر حتى لو كانت التكلفة صفراً.`, `It paid ${paid} in costs, and loses even at no cost.`))
-          : line(T(`دفعت ${paid} تكاليف. تصبح النتيجة صفراً عند تكلفة `, `It paid ${paid} in costs. The result is zero at a cost of `), rate(edge), T(' للجهة، وافتراضنا ', ' a side; we assume '), rate(side), '.',
-            edge < side ? T(' أي أنها تخسر بالتكلفة المفترضة.', ' So it loses at the assumed cost.') : edge < 2 * side ? T(' لو تضاعفت التكلفة لخسرت.', ' At twice the assumed cost it loses.') : null);
+        : edge <= 0 ? line(T(`دفعت ${paid} تكاليف${slipped}، وتخسر حتى لو كانت التكلفة صفراً.`, `It paid ${paid} in costs${slipped}, and loses even at no cost.`))
+          : line(T(`دفعت ${paid} تكاليف${slipped}. تصبح النتيجة صفراً عند تكلفة `, `It paid ${paid} in costs${slipped}. The result is zero at a cost of `), rate(edge), T(' للجهة، وقد دفعت ', ' a side; it paid '), rate(side), '.',
+            edge < side ? T(' أي أنها تخسر بما دفعته.', ' So it loses at what it paid.') : edge < 2 * side ? T(' لو تضاعفت التكلفة لخسرت.', ' At twice that cost it loses.') : null);
+      // What one trade is worth, and what was gained for every USDT lost.
+      const worth = part.expectancy === null || part.expectancy === undefined ? null : line(T('الصفقة الواحدة تساوي في المتوسط ', 'One trade is worth on average '), usdt(part.expectancy),
+        part.profit_factor === null || part.profit_factor === undefined ? '.' : T(`، وربحت ${plain(part.profit_factor)}\u00a0USDT مقابل كل USDT خسرته.`, `, and it gained ${plain(part.profit_factor)}\u00a0USDT for every USDT it lost.`));
       const best = part.without_best === null || part.without_best === undefined ? null : line(T('دون أفضل 3 صفقات: ', 'Without its 3 best trades: '), usdt(part.without_best), '.');
       // The same result in equal stretches of time: a gain from one stretch alone is not a rule.
       const gained = (part.parts ?? []).filter((x) => x.profit > 0).length, count = (part.parts ?? []).length;
@@ -634,14 +704,14 @@ function experimentsPane() {
       // A later look at the same period is held to more than the usual range.
       const held = part.chance === undefined ? null : line(T(`كانت هذه النظرة رقم ${whole(newest.test_uses + 1)} إلى الفترة المقفلة، فتُرك للصدفة `, `This was look number ${whole(newest.test_uses + 1)} at the kept-aside period, which left luck `), room(part.chance), T('.', ' of room.'),
         part.bar === null ? null : [T(' بهذا القدر لا يقل متوسط الصفقة عن ', ' With that little room an average trade is worth at least '), usdt(part.bar), '.', part.bar > 0 ? null : T(' وهذا لا يتجاوز الصفر.', ' That does not clear zero.')]);
-      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(T(`${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `Only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)), cost, held, pieces));
+      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(T(`${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `Only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)), cost, worth, held, pieces));
       const beyond = edges[0] > 0 || edges[1] < 0;
       // At a later look the usual range can clear zero while what the idea is held to does not.
       const short = edges[0] > 0 && typeof part.bar === 'number' && part.bar <= 0;
       return h('li', {}, icon(short ? 'wait' : beyond ? (edges[0] > 0 ? 'yes' : 'no') : 'wait'), h('span', {}, h('b', {}, name),
         line(T('متوسط الصفقة بين ', 'An average trade lies between '), h('bdi', { dir: 'ltr' }, signed(edges[0])), T(' و', ' and '), usdt(edges[1]), '. ',
           short ? T('المجال المعتاد فوق الصفر، لكنه لا يكفي في نظرة لاحقة.', 'The usual range is above zero, but that is not enough at a later look.')
-            : beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')), held, cost, best, pieces));
+            : beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')), held, cost, worth, best, pieces));
     })),
     h('p', { class: 'muted' }, T('المجال يحوي متوسط الصفقة 95 مرة من 100 لو أُعيد سحب الصفقات نفسها. الصفقات ليست مستقلة تماماً، فالمجال الحقيقي أوسع. ', 'The range holds the average trade 95 times in 100 if the same trades are drawn again. Trades are not fully independent, so the true range is wider. '),
       newest.data ? T('بصمة الأسعار المستخدمة: ', 'Fingerprint of the prices used: ') : null, newest.data ? h('bdi', { dir: 'ltr' }, newest.data) : null,

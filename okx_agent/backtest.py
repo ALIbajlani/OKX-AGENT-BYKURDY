@@ -15,6 +15,7 @@ from freqtrade.exceptions import FreqtradeException
 from freqtrade.exchange import Okx
 from freqtrade.optimize.backtesting import Backtesting
 from freqtrade.util import dt_ts
+from pandas import DataFrame, Series
 
 from okx_agent import market_data, safety
 from okx_agent.analyst import WINDOW
@@ -23,8 +24,11 @@ from okx_agent.import_okx import RAW
 
 INSTRUMENTS = RAW / "instruments.json"
 INSTRUMENTS_URL = "https://www.okx.com/api/v5/public/instruments?instType=SPOT"
-# An assumption, not your account's rate: a 0.10% fee plus 0.05% for slippage, each way.
+# An assumption, not your account's rate: 0.15% of every purchase and of every sale.
 COST = "0.0015"
+# On top of it, every fill is taken to be worse than the simulated price by this share of the price
+# range of its hour: little in a quiet hour, much in a violent one. Also an assumption.
+SLIP = 0.05
 
 
 class OfflineOkx(Okx):
@@ -38,6 +42,20 @@ class OfflineOkx(Okx):
             api.set_markets(api.parse_markets(listed))
         self._markets = self._api.markets
         self._last_markets_refresh = dt_ts()
+
+
+def slippage(trades: DataFrame, candles: dict[str, DataFrame]) -> Series:
+    """USDT each trade loses to worse fills than the simulation gave it, when buying and when selling."""
+    if not len(trades):
+        return Series(0.0, index=trades.index)
+    ranges = {pair: ((f["high"] - f["low"]) / f["open"]).set_axis(f["date"]) for pair, f in candles.items()}
+    lost = []
+    for trade in trades.itertuples():
+        hours = ranges[trade.pair]
+        # An hour that is not among the candles is taken to be a usual one.
+        bought, sold = (float(hours.get(at.floor("h"), hours.median())) for at in (trade.open_date, trade.close_date))
+        lost.append(SLIP * trade.amount * (trade.open_rate * bought + trade.close_rate * sold))
+    return Series(lost, index=trades.index)
 
 
 def prepare(options: list[str], instruments: Path = INSTRUMENTS) -> tuple[dict, Okx]:
@@ -71,7 +89,18 @@ def main() -> int:
             first = start + WINDOW * market_data.HOUR
             options += ["--timerange", f"{int(first.timestamp())}-{int(last.timestamp()) + 3600}"]
             print(f"Using the newest stretch without missing hours: {first:%Y-%m-%d} to {last:%Y-%m-%d}")
-        run(options)
+        done = run(options)
+        folder = Path(options[options.index("--datadir") + 1]) if "--datadir" in options else None
+        local = market_data.LocalOkxCandles(folder) if folder else market_data.LocalOkxCandles()
+        candles = {pair: local.candles(pair, "1h") for pair in done.config["exchange"]["pair_whitelist"]}
+        for name, content in done.all_bt_content.items():
+            trades = content["results"]
+            lost = float(slippage(trades, candles).sum())
+            print(
+                f"{name}: the table above counts fees only. With {lost:.2f} USDT of slippage"
+                f" ({SLIP:.0%} of the price range of each hour bought or sold in) the result is"
+                f" {float(trades['profit_abs'].sum()) - lost:+.2f} USDT."
+            )
     except (FileNotFoundError, ValueError, FreqtradeException) as error:
         print(f"STOPPED: {error}")
         return 1

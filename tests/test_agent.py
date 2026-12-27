@@ -13,17 +13,21 @@ from test_backtest import instruments, invented_candles  # noqa: F401
 
 from okx_agent import backtest, journal, safety
 from okx_agent.analyst import WINDOW, Proposal, RuleAnalyst
-from okx_agent.risk import ClosedTrade, Limits, Verdict, review
+from okx_agent.risk import ClosedTrade, Limits, Verdict, review, room, sized
 
 
 NOW = datetime(2026, 1, 10, 12, tzinfo=UTC)
 BUY = Proposal("BTC/USDT", NOW - timedelta(hours=1), "buy", 0.8, "test")
 
 
-def judge(proposal=BUY, stake=50.0, open_pairs=(), closed=(), exposure=0.0, complete=True, halted=False):
+def judge(
+    proposal=BUY, stake=50.0, open_pairs=(), closed=(), exposure=0.0, complete=True, halted=False,
+    reach=0.03, condition="up, calm", linked_exposure=0.0,
+):  # fmt: skip
     return review(
         proposal, stake, NOW, list(open_pairs), list(closed),
         exposure=exposure, complete=complete, halted=halted,
+        reach=reach, condition=condition, linked_exposure=linked_exposure,
     )  # fmt: skip
 
 
@@ -35,6 +39,11 @@ def test_a_normal_purchase_is_approved():
     assert judge().approved
     assert judge(closed=[loss(-9.9, 1), loss(-1, 13, "BTC/USDT")]).approved
     assert judge(exposure=50.0, open_pairs=["ETH/USDT"]).approved
+    # A second coin that moves with the first gets what is left of 75 USDT, and no more.
+    assert judge(stake=25.0, exposure=50.0, open_pairs=["ETH/USDT"], linked_exposure=50.0).approved
+    # A day's range of 6% halves the stake, and a wild market halves it again.
+    assert judge(stake=25.0, reach=0.06).approved and judge(stake=12.5, reach=0.06, condition="up, wild").approved
+    assert judge(reach=0.02).approved  # exactly five times the cost of 0.4%
 
 
 @pytest.mark.parametrize(
@@ -45,8 +54,6 @@ def test_a_normal_purchase_is_approved():
         ({"proposal": replace(BUY, confidence=0.6)}, "confidence too low"),
         ({"proposal": replace(BUY, confidence=float("nan"))}, "confidence too low"),
         ({"proposal": replace(BUY, confidence=99)}, "confidence too low"),
-        ({"stake": 51.0}, "stake outside the limit"),
-        ({"stake": float("nan")}, "stake outside the limit"),
         ({"proposal": replace(BUY, candle=NOW - timedelta(hours=3))}, "proposal is stale"),
         ({"proposal": replace(BUY, candle=NOW)}, "from the future"),
         ({"open_pairs": ["BTC/USDT"]}, "already holding"),
@@ -61,11 +68,40 @@ def test_a_normal_purchase_is_approved():
         ({"exposure": 50.2}, "exposure"),
         ({"exposure": float("nan")}, "exposure"),
         ({"exposure": -1}, "exposure"),
+        ({"reach": 0.019}, "too little to cover costs"),
+        ({"stake": 25.1, "reach": 0.06}, "stake above what this market allows"),
+        ({"stake": 25.1, "condition": "up, wild"}, "stake above what this market allows"),
+        ({"stake": 25.1, "condition": "unknown"}, "stake above what this market allows"),
+        ({"stake": 25.1, "exposure": 50.0, "open_pairs": ["ETH/USDT"], "linked_exposure": 50.0}, "linked pairs"),
+        ({"stake": 10.0, "linked_exposure": float("nan")}, "linked pairs"),
+        ({"stake": 10.0, "linked_exposure": -1}, "linked pairs"),
     ],
 )
 def test_each_rule_refuses(case, reason):
     verdict = judge(**case)
     assert not verdict.approved and len(verdict.reasons) == 1 and reason in verdict.reasons[0]
+
+
+def test_the_size_of_a_trade_follows_the_market_and_the_linked_pairs():
+    limits = Limits()
+    assert sized(limits, 0.02, "up, calm") == sized(limits, 0.03, "flat, calm") == 50
+    assert sized(limits, 0.06, "up, calm") == 25 and sized(limits, 0.06, "down, wild") == 12.5
+    # A market that is not known yet is treated as a wild one, and an unknown range allows nothing.
+    assert sized(limits, 0.03, "unknown") == 25
+    assert sized(limits, float("nan"), "up, calm") == sized(limits, 0, "up, calm") == 0
+    assert room(limits, 0.03, "up, calm", 0) == 50 and room(limits, 0.03, "up, calm", 50) == 25
+    assert room(limits, 0.06, "up, wild", 50) == 12.5
+    assert room(limits, 0.03, "up, calm", 80) == room(limits, 0.03, "up, calm", float("nan")) == 0
+    unknown = judge(reach=float("nan"))
+    assert not unknown.approved and len(unknown.reasons) == 2  # no range known: too little to cover costs, and no size
+    # The cost the gate reckons with is never below what the backtest charges.
+    assert limits.round_trip_cost >= 2 * float(backtest.COST)
+
+
+@pytest.mark.parametrize("stake", [51.0, float("nan"), 0, -5])
+def test_a_stake_over_the_limit_or_no_stake_at_all_is_refused(stake):
+    verdict = judge(stake=stake)
+    assert not verdict.approved and "stake outside the limit" in verdict.reasons
 
 
 def test_analyst_waits_for_enough_history():

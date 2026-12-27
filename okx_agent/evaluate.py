@@ -34,8 +34,8 @@ HOUR = Timedelta(hours=1)
 
 
 def version(strategy_file: Path) -> str:
-    """Changes whenever the strategy, one it builds on, the analyst, the risk rules or the local limits change."""
-    parts = [*_sources(strategy_file), PACKAGE / "analyst.py", PACKAGE / "risk.py"]
+    """Changes whenever the strategy, one it builds on, the gate, the analyst, the market labels or the limits change."""
+    parts = [*_sources(strategy_file), *(PACKAGE / name for name in ("analyst.py", "risk.py", "gated.py", "regime.py"))]
     text = b"".join(path.read_bytes() for path in parts) + repr(load_limits()).encode()
     return hashlib.sha256(text).hexdigest()[:12]
 
@@ -107,7 +107,9 @@ def periods(candles: dict[str, DataFrame]) -> tuple[Timestamp, Timestamp, Timest
 def measure(
     trades: DataFrame, candles: dict[str, DataFrame], first: Timestamp, last: Timestamp, stake: float
 ) -> dict:
-    """Results of the trades opened in a period, beside what the market itself did in it."""
+    """Results of the trades opened in a period, after fees and slippage, beside what the market itself did in it."""
+    slipped = backtest.slippage(trades, candles)
+    trades = trades.assign(profit_abs=trades["profit_abs"] - slipped)  # Freqtrade took the fees off already
     conditions = {pair: regime.label(frame).set_axis(frame["date"]) for pair, frame in candles.items()}
     inside = {p: f[(f["date"] >= first) & (f["date"] <= last)] for p, f in candles.items()}
     hours = sum(len(frame) for frame in inside.values())
@@ -123,9 +125,10 @@ def measure(
     costs = turnover = 0.0
     if len(trades):
         bought, sold = trades["amount"] * trades["open_rate"], trades["amount"] * trades["close_rate"]
-        costs = float((bought * trades["fee_open"] + sold * trades["fee_close"]).sum())
+        costs = float((bought * trades["fee_open"] + sold * trades["fee_close"]).sum() + slipped.sum())
         turnover = float((bought + sold).sum())
     enough = len(trades) >= MIN_TRADES
+    gains, losses = (float(trades.loc[side, "profit_abs"].sum()) for side in (trades["profit_abs"] > 0, trades["profit_abs"] < 0))
     return {
         "first": first.isoformat(),
         "last": last.isoformat(),
@@ -134,6 +137,10 @@ def measure(
         "profit": round(float(trades["profit_abs"].sum()), 4) if len(trades) else 0.0,
         "interval": interval(trades["profit_abs"]),
         "costs": round(costs, 4),
+        "slippage": round(float(slipped.sum()), 4),
+        "paid": round(costs / turnover, 6) if turnover else None,  # fees and slippage, a side
+        "expectancy": round(float(trades["profit_abs"].mean()), 4) if len(trades) else None,
+        "profit_factor": round(gains / -losses, 3) if losses < 0 else None,  # gains for every USDT lost
         # The cost a side at which these same trades end at nothing. Below zero: they lose even for free.
         "breakeven": round((float(trades["profit_abs"].sum()) + costs) / turnover, 6) if turnover else None,
         "without_best": round(float(trades["profit_abs"].sort_values().iloc[:-BEST].sum()), 4) if enough else None,
@@ -316,15 +323,22 @@ def report(found: dict, before: dict | None = None) -> str:
             else f"          too few trades to give a range for an average trade (under {MIN_TRADES})"
         )
         if part.get("breakeven") is not None:
-            edge = part["breakeven"]
+            edge, paid = part["breakeven"], part.get("paid") or COST
+            slip = f", {part['slippage']:.2f} of them to slippage" if "slippage" in part else ", slippage not counted"
             lines.append(
-                f"          costs paid {part['costs']:.2f} USDT; the result is zero at {edge:.2%} a side"
+                f"          costs paid {part['costs']:.2f} USDT{slip}; the result is zero at {edge:.2%} a side"
                 + (
                     " (it loses before any cost)" if edge <= 0
-                    else f" (assumed {COST:.2%}); at twice the assumed cost it loses" if COST < edge < 2 * COST
-                    else f" (assumed {COST:.2%})"
+                    else f" (it paid {paid:.2%}); at twice that cost it loses" if paid < edge < 2 * paid
+                    else f" (it paid {paid:.2%})"
                 )
             )  # fmt: skip
+        if part.get("expectancy") is not None:
+            factor = part["profit_factor"]
+            lines.append(
+                f"          a trade is worth {part['expectancy']:+.2f} USDT on average"
+                + (f"; it gained {factor:.2f} USDT for every USDT it lost" if factor is not None else "; it never lost")
+            )
         if part.get("without_best") is not None:
             lines.append(f"          without its {BEST} best trades: {part['without_best']:+.2f} USDT")
         if part.get("parts") and part["trades"]:
@@ -359,6 +373,8 @@ def report(found: dict, before: dict | None = None) -> str:
         )
     if before and before["data"] == found["data"]:
         name = "test" if memory.judged(found) and memory.judged(before) else "train"
+        if "slippage" in found[name] and "slippage" not in before[name]:
+            lines.append(f"  Experiment {before['id']} was measured before slippage was counted, so it looks better than it would now.")
         lines.append(
             f"  Against experiment {before['id']} on the {name} period:"
             f" {found[name]['profit'] - before[name]['profit']:+.2f} USDT,"

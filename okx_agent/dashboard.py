@@ -92,6 +92,7 @@ def _decision(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "pair": row["pair"],
+        "analyst": row["analyst"],
         # The decision is made when the candle closes, one hour after its opening time.
         "time": _ms(row["candle"]) + 3_600_000,
         "confidence": row["confidence"],
@@ -140,6 +141,9 @@ def state(kind: str = "backtest") -> dict:
             "max_daily_loss": limits.max_daily_loss,
             "max_drawdown": limits.max_drawdown,
             "cooldown_hours": limits.cooldown.total_seconds() / 3600,
+            "least_reach": limits.min_reach * limits.round_trip_cost,
+            "min_stake": limits.min_stake,
+            "max_linked_exposure": limits.max_linked_exposure,
         },
         "cost": ROUND_TRIP,
         "unsafe": safety.violations(safety.effective_config()) + refused,

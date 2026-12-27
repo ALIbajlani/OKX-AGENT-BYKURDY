@@ -1,14 +1,18 @@
 import talib.abstract as ta
 from pandas import DataFrame
 
+from freqtrade.enums import RunMode
+from freqtrade.exceptions import OperationalException
 from freqtrade.strategy import IStrategy
 
 
 class EmaCrossDemo(IStrategy):
-    """Teaching example, not a profitable strategy.
+    """BASELINE for comparison on past prices only. A teaching example, not a profitable strategy.
 
     Buy when the 20-hour average crosses above the 50-hour average while the price is
     above its 200-hour average. Sell on the opposite cross, or at a 5% loss.
+
+    Its purchases do not pass the risk gate, so it refuses to trade, even with pretend money.
     """
 
     INTERFACE_VERSION = 3
@@ -19,6 +23,11 @@ class EmaCrossDemo(IStrategy):
 
     minimal_roi = {}
     stoploss = -0.05
+
+    def __init__(self, config: dict) -> None:
+        if config.get("runmode") in (RunMode.DRY_RUN, RunMode.LIVE):
+            raise OperationalException("EmaCrossDemo is for comparison on past prices only: nothing checks its purchases")
+        super().__init__(config)
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         for length in (20, 50, 200):

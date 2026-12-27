@@ -1,4 +1,3 @@
-import shutil
 import sqlite3
 import sys
 
@@ -81,13 +80,25 @@ def test_it_does_not_look_ahead(data, instruments):  # noqa: F811
     assert found["enough"] and not found["looks_ahead"], found
 
 
-def test_the_version_follows_the_strategy_it_builds_on(tmp_path):
-    for name in ("AgentSlowTrend.py", "AgentStrategy.py", "EmaCrossDemo.py"):
-        shutil.copy(STRATEGIES / name, tmp_path / name)
-    slow, base, other = (tmp_path / name for name in ("AgentSlowTrend.py", "AgentStrategy.py", "EmaCrossDemo.py"))
-    assert evaluate.version(slow) == evaluate.version(STRATEGIES / "AgentSlowTrend.py") != evaluate.version(base)
-    before = evaluate.version(slow), evaluate.version(base)
-    other.write_text(other.read_text(encoding="utf-8") + "\n# a note\n", encoding="utf-8")
-    assert (evaluate.version(slow), evaluate.version(base)) == before  # a strategy it does not use
-    base.write_text(base.read_text(encoding="utf-8") + "\n# a note\n", encoding="utf-8")
-    assert evaluate.version(slow) != before[0] and evaluate.version(base) != before[1]
+def test_the_version_follows_the_strategy_files_it_builds_on(tmp_path, monkeypatch):
+    base, child, other = tmp_path / "Base.py", tmp_path / "Child.py", tmp_path / "Other.py"
+    base.write_text("LIMIT = 1\n")
+    child.write_text("from Base import LIMIT\n")
+    other.write_text("LIMIT = 2\n")
+    before = evaluate.version(child), evaluate.version(base)
+    assert before[0] != before[1] and evaluate._sources(child) == [child, base]
+    other.write_text("LIMIT = 3\n")
+    assert (evaluate.version(child), evaluate.version(base)) == before  # a strategy it does not use
+    base.write_text("LIMIT = 4\n")
+    assert evaluate.version(child) != before[0] and evaluate.version(base) != before[1]
+    # The shared gate and the market labels are part of every strategy's version.
+    package = tmp_path / "package"
+    package.mkdir()
+    for name in ("analyst.py", "risk.py", "gated.py", "regime.py"):
+        (package / name).write_text(f"# {name}\n")
+    monkeypatch.setattr(evaluate, "PACKAGE", package)
+    seen = [evaluate.version(child)]
+    for name in ("gated.py", "regime.py", "risk.py"):
+        (package / name).write_text(f"# {name}, changed\n")
+        seen.append(evaluate.version(child))
+    assert len(set(seen)) == 4

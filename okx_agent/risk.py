@@ -30,6 +30,13 @@ class Limits:
     max_drawdown: float = 50.0  # USDT below the best closed total; stays blocked after that
     cooldown: timedelta = timedelta(hours=12)  # after a losing trade in the same pair
     max_age: timedelta = timedelta(hours=1)  # since the candle closed
+    round_trip_cost: float = 0.004  # fees of 0.30% and a margin for slippage, buying and selling together
+    min_reach: float = 5.0  # the usual day's range must be at least this many times that cost
+    calm_reach: float = 0.03  # up to this usual day's range a trade gets the whole stake, beyond it less
+    wild_share: float = 0.5  # the share of that stake left while the market is wild
+    min_stake: float = 10.0  # USDT: where less than this is left, nothing is bought
+    linked: float = 0.7  # pairs whose hourly moves agree at least this much are one bet
+    max_linked_exposure: float = 75.0  # USDT in such pairs together
     max_silence: timedelta = timedelta(hours=3)  # without a new candle before buying is switched off
 
 
@@ -37,6 +44,8 @@ class Limits:
 STRICTER = {
     "min_confidence": 1, "max_stake": -1, "max_open_trades": -1, "max_exposure": -1,
     "stop_loss": -1, "max_daily_loss": -1, "max_drawdown": -1, "cooldown_hours": 1,
+    "round_trip_cost": 1, "min_reach": 1, "calm_reach": -1, "wild_share": -1, "min_stake": 1,
+    "linked": -1, "max_linked_exposure": -1,
 }  # fmt: skip
 
 
@@ -61,7 +70,7 @@ def load_limits(path: Path | None = None) -> Limits:
         usual = built_in.cooldown.total_seconds() / 3600 if hours else getattr(built_in, name)
         valid = type(value) in (int, float) and math.isfinite(value) and value > 0
         valid = valid and (type(value) is int or name != "max_open_trades")
-        valid = valid and (value <= 1 or name != "min_confidence")
+        valid = valid and (value <= 1 or name not in ("min_confidence", "wild_share", "linked"))
         if not valid or (value - usual) * STRICTER[name] < 0:
             raise ValueError(f"{path.name}: {name}={value!r} is not valid, or looser than {usual}")
         changes["cooldown" if hours else name] = timedelta(hours=value) if hours else value
@@ -99,6 +108,25 @@ class Verdict:
     reasons: tuple[str, ...]
 
 
+def sized(limits: Limits, reach: float, condition: str) -> float:
+    """USDT one trade may take for the market it would be opened in.
+
+    The whole stake while a usual day's range is small, less in proportion as it grows, and only a
+    share of that while the market is wild or not yet known. Nothing when the range is not known.
+    """
+    if not reach > 0:
+        return 0.0
+    size = limits.max_stake * min(1.0, limits.calm_reach / reach)
+    return size * (1.0 if condition.endswith("calm") else limits.wild_share)
+
+
+def room(limits: Limits, reach: float, condition: str, linked_exposure: float) -> float:
+    """What a new trade may take: what the market allows, and no more than is left beside linked pairs."""
+    if not linked_exposure >= 0:
+        return 0.0
+    return max(0.0, min(sized(limits, reach, condition), limits.max_linked_exposure - linked_exposure))
+
+
 def review(
     proposal: Proposal,
     stake: float,
@@ -109,6 +137,9 @@ def review(
     exposure: float,  # USDT already in open trades
     complete: bool,  # the candles behind the proposal have no gaps
     halted: bool,  # the kill switch is on
+    reach: float,  # how far the price usually travels in a day, as a share of it
+    condition: str,  # the state of the market, as okx_agent.regime names it
+    linked_exposure: float,  # USDT already in open trades of pairs that move with this one
     limits: Limits = Limits(),
 ) -> Verdict:
     age = now - (proposal.candle + timedelta(hours=1))
@@ -137,6 +168,10 @@ def review(
         "daily loss limit reached": day_loss < limits.max_daily_loss,
         "drawdown limit reached": best - total < limits.max_drawdown,
         "cooling down after a loss": not recent_loss,
+        "the market moves too little to cover costs": reach >= limits.min_reach * limits.round_trip_cost,
+        "stake above what this market allows": stake <= sized(limits, reach, condition) * 1.001,
+        "linked pairs together over the limit": 0 <= linked_exposure
+        and not linked_exposure + stake > limits.max_linked_exposure * 1.001,
     }
     reasons = tuple(reason for reason, holds in rules.items() if not holds)
     return Verdict(not reasons, reasons)

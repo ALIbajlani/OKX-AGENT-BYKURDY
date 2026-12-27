@@ -9,6 +9,9 @@ try {
     $options = $configs | ForEach-Object { '--config', $_ }
     & $python -m okx_agent.safety $configs
     if ($LASTEXITCODE) { exit 1 }
+    # Only a strategy whose every purchase goes through the risk gate may trade, even with pretend money.
+    & $python -m okx_agent.gated $Strategy
+    if ($LASTEXITCODE) { exit 1 }
     try { Invoke-RestMethod 'https://www.okx.com/api/v5/public/time' -TimeoutSec 15 | Out-Null }
     catch { Write-Host "STOPPED: OKX is not reachable from this network: $($_.Exception.Message)"; exit 2 }
     # --dry-run is a second lock: it overrides whatever the configuration says.

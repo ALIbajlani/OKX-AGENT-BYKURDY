@@ -53,8 +53,10 @@ def test_missing_candles_are_an_error_not_an_empty_answer(tmp_path):
 
 def test_record_only_execution_keeps_the_intent():
     execution, intent = RecordOnly(), OrderIntent("BTC/USDT", "buy", 50)
-    execution.submit(intent)
-    assert execution.intents == [intent]
+    order = execution.submit(intent, "decision 1")
+    assert [found.intent for found in execution.book.orders.values()] == [intent]
+    # Nothing is sent anywhere, so the order never leaves its first state.
+    assert (order.state, order.filled, order.history) == ("new", 0.0, [])
 
 
 @pytest.mark.parametrize("stake", [0, -1, float("nan"), float("inf")])

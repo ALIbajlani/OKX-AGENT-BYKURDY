@@ -8,8 +8,14 @@ from freqtrade.enums import CandleType
 from test_agent import noisy_candles
 from test_backtest import instruments, invented_candles  # noqa: F401
 
-from okx_agent import evaluate, journal, memory, regime
+from okx_agent import backtest, evaluate, journal, memory, regime
 from okx_agent.analyst import WINDOW
+
+
+@pytest.fixture
+def no_slip(monkeypatch):
+    """For the tests that check other sums to the cent."""
+    monkeypatch.setattr(backtest, "SLIP", 0.0)
 
 
 def drifting(move, hours=1200):
@@ -48,6 +54,7 @@ def test_the_test_period_is_the_last_part_and_starts_at_midnight():
         evaluate.periods({"BTC/USDT": invented_candles(WINDOW + 40 * 24)})
 
 
+@pytest.mark.usefixtures("no_slip")
 def test_results_are_measured_beside_the_market():
     candles = {"BTC/USDT": invented_candles()}
     dates = candles["BTC/USDT"]["date"]
@@ -83,6 +90,7 @@ def test_results_are_measured_beside_the_market():
     assert empty["interval"] is None and [piece["trades"] for piece in empty["parts"]] == [0, 0, 0, 0]
 
 
+@pytest.mark.usefixtures("no_slip")
 def test_a_gain_from_one_stretch_of_time_is_said_to_be_so():
     candles = {"BTC/USDT": invented_candles()}
     dates = candles["BTC/USDT"]["date"]
@@ -143,6 +151,7 @@ def many(profits):
     )  # fmt: skip
 
 
+@pytest.mark.usefixtures("no_slip")
 def test_costs_and_the_best_trades_show_how_thin_a_gain_is():
     candles = {"BTC/USDT": invented_candles()}
     dates = candles["BTC/USDT"]["date"]
@@ -160,13 +169,44 @@ def test_costs_and_the_best_trades_show_how_thin_a_gain_is():
          "train": found, "test": found, "verdict": "may_be_chance"}
     )  # fmt: skip
     assert "without its 3 best trades: -18.50 USDT" in told
-    assert f"costs paid {found['costs']:.2f} USDT; the result is zero at {found['breakeven']:.2%} a side" in told
-    assert "at twice the assumed cost it loses" in told
+    assert f"costs paid {found['costs']:.2f} USDT, 0.00 of them to slippage; the result is zero at" in told
+    assert f"at {found['breakeven']:.2%} a side (it paid 0.15%); at twice that cost it loses" in told
+    # Forty trades: 5.5 USDT in all, and 24 gained against 18.5 lost.
+    assert found["expectancy"] == pytest.approx(5.5 / 40) and found["profit_factor"] == pytest.approx(24 / 18.5, abs=1e-3)
+    assert "a trade is worth +0.14 USDT on average; it gained 1.30 USDT for every USDT it lost" in told
     steady = evaluate.measure(many([1.0] * 40), candles, dates[400], dates.iloc[-1], stake=50)
     assert steady["without_best"] == 37.0 and steady["breakeven"] > 0.01
     lines = evaluate.report({"id": 2, "strategy": "S", "version": "v", "data": "d", "change": "c", "test_uses": 0,
                              "parent": None, "train": steady, "test": steady, "verdict": "candidate"})  # fmt: skip
-    assert "at twice the assumed cost it loses" not in lines and "without its 3 best trades: +37.00" in lines
+    assert "at twice that cost it loses" not in lines and "without its 3 best trades: +37.00" in lines
+    assert steady["profit_factor"] is None and "a trade is worth +1.00 USDT on average; it never lost" in lines
+
+
+def test_every_fill_loses_a_share_of_the_price_range_of_its_hour():
+    frame = invented_candles()
+    dates = frame["date"]
+    # A quiet hour to buy in (a range of 1% of its opening price) and a violent one to sell in (6%).
+    frame.loc[600, ["open", "high", "low"]] = (100.0, 100.5, 99.5)
+    frame.loc[610, ["open", "high", "low"]] = (100.0, 104.0, 98.0)
+    trades = pd.DataFrame(
+        {
+            "pair": "BTC/USDT", "open_date": [dates[600]], "close_date": [dates[610] + pd.Timedelta(minutes=20)],
+            "profit_abs": [4.0], "amount": 0.5, "open_rate": 100.0, "close_rate": 108.3,
+            "fee_open": 0.0015, "fee_close": 0.0015,
+        }
+    )  # fmt: skip
+    lost = backtest.slippage(trades, {"BTC/USDT": frame})
+    assert lost.tolist() == pytest.approx([0.05 * 0.5 * (100.0 * 0.01 + 108.3 * 0.06)])  # 0.19 USDT, most of it on the sale
+    found = evaluate.measure(trades, {"BTC/USDT": frame}, dates[500], dates[900], stake=50)
+    fees = 0.5 * 0.0015 * (100 + 108.3)
+    assert found["slippage"] == pytest.approx(lost[0], abs=1e-4) and found["profit"] == pytest.approx(4.0 - lost[0], abs=1e-4)
+    assert found["costs"] == pytest.approx(fees + lost[0], abs=1e-4)
+    assert found["paid"] == pytest.approx((fees + lost[0]) / (0.5 * 208.3), abs=1e-6) and found["paid"] > 0.0015
+    # An hour that is not among the candles is taken to be a usual one, and no trades lose nothing.
+    elsewhere = trades.assign(open_date=dates[600] - pd.Timedelta(days=900), close_date=dates[600] - pd.Timedelta(days=899))
+    usual = float(((frame["high"] - frame["low"]) / frame["open"]).median())
+    assert backtest.slippage(elsewhere, {"BTC/USDT": frame}).tolist() == pytest.approx([0.05 * 0.5 * 208.3 * usual])
+    assert backtest.slippage(trades.iloc[:0], {"BTC/USDT": frame}).empty
 
 
 def test_prices_have_a_fingerprint_that_any_changed_number_changes():
@@ -266,8 +306,11 @@ def test_the_report_gives_the_range_and_compares_only_on_the_same_prices():
 
 def stored(folder):
     folder.mkdir()
+    # Wider hours than the shared invented prices have, so that a day's range covers the costs the gate asks for.
+    lively = noisy_candles()
+    lively["high"], lively["low"] = lively["high"] + 12, lively["low"] - 12
     for pair in ("BTC/USDT", "ETH/USDT"):
-        get_datahandler(folder, "feather").ohlcv_store(pair, "1h", noisy_candles(), CandleType.SPOT)
+        get_datahandler(folder, "feather").ohlcv_store(pair, "1h", lively, CandleType.SPOT)
     return folder
 
 
@@ -347,6 +390,7 @@ def desk(tmp_path, instruments, monkeypatch):  # noqa: F811
         plan["checked"].append(days)
         return {"enough": plan["enough"].pop(0), "looks_ahead": plan["looks_ahead"]}
 
+    monkeypatch.setattr(backtest, "SLIP", 0.0)  # these tests are about who may be judged, to the cent
     monkeypatch.setattr(evaluate, "_trades", trades)
     monkeypatch.setattr(evaluate, "version", lambda _: plan["version"])
     monkeypatch.setattr(evaluate.lookahead, "check", check)

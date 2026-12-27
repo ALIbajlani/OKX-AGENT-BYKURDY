@@ -46,7 +46,7 @@ def test_state_shows_decisions_results_and_prices(filled):
     first, *_, refused = answer["decisions"]
     assert first["approved"] and first["profit"] == -1.0
     assert first["closed"] - first["time"] == 8 * 3_600_000
-    assert first["passed"] == ["a", "b"]
+    assert first["passed"] == ["a", "b"] and first["analyst"] == "rules-v1"
     assert not refused["approved"] and refused["refusals"] == ["x", "y"]
     prices = answer["prices"][PAIR]
     assert prices["hours"] == len(candles) - 400
@@ -92,6 +92,7 @@ def test_state_shows_the_switch_incidents_experiments_and_local_limits(filled):
     quiet = page.get("/api/state").json()
     assert quiet["halted"] == "" and quiet["incidents"] == {"count": 0, "recent": []}
     assert quiet["experiments"] == [] and quiet["limits"]["max_exposure"] == 100
+    assert quiet["limits"]["least_reach"] == pytest.approx(0.02) and quiet["limits"]["max_linked_exposure"] == 75
     # Only BTC has candles here, so there is no picture of the whole market to show.
     assert quiet["market"] is None
 

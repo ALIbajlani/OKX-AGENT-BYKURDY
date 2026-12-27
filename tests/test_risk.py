@@ -3,6 +3,8 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
 from freqtrade.enums import RunMode
 from freqtrade.persistence import Trade
@@ -78,8 +80,9 @@ def test_a_stricter_local_file_reaches_the_strategy():
 
 def ask(agent, monkeypatch):
     monkeypatch.setattr(Trade, "get_trades_proxy", lambda **kwargs: [])
-    agent.proposals[BUY.pair, BUY.candle], agent.complete[BUY.pair, BUY.candle] = BUY, True
-    return agent.confirm_trade_entry(BUY.pair, "limit", 0.001, 50_000, "GTC", NOW, None, "long")
+    agent.proposals["rules-v1"][BUY.pair, BUY.candle], agent.complete[BUY.pair, BUY.candle] = BUY, True
+    agent.market[BUY.pair] = pd.DataFrame({"condition": "up, calm", "reach": 0.03}, index=[pd.Timestamp(BUY.candle)])
+    return agent.confirm_trade_entry(BUY.pair, "limit", 0.001, 50_000, "GTC", NOW, "rules-v1", "long")
 
 
 def test_the_kill_switch_stops_live_purchases_until_it_is_removed(monkeypatch):
@@ -99,10 +102,55 @@ def test_money_already_in_open_trades_counts_against_the_exposure_limit(monkeypa
     assert ask(agent, monkeypatch)
     held = SimpleNamespace(pair="ETH/USDT", stake_amount=50.2)
     monkeypatch.setattr(Trade, "get_trades_proxy", lambda is_open: [held] if is_open else [])
-    agent.proposals[BUY.pair, BUY.candle], agent.complete[BUY.pair, BUY.candle] = BUY, True
-    assert not agent.confirm_trade_entry(BUY.pair, "limit", 0.001, 50_000, "GTC", NOW, None, "long")
-    last = sqlite3.connect(journal.JOURNAL).execute("SELECT risk_reasons FROM decisions").fetchall()[-1]
-    assert last == ("total exposure over the limit",)
+    last = lambda: sqlite3.connect(journal.JOURNAL).execute("SELECT risk_reasons FROM decisions").fetchall()[-1]  # noqa: E731
+    # Whether the two coins move together is not known here, and what is not known counts as a tie.
+    assert not agent.confirm_trade_entry(BUY.pair, "limit", 0.001, 50_000, "GTC", NOW, "rules-v1", "long")
+    assert last() == ("total exposure over the limit; linked pairs together over the limit",)
+    # Known to move apart, only the plain limit on all open trades stands in the way.
+    agent.market[BUY.pair]["tie ETH/USDT"] = 0.2
+    assert not agent.confirm_trade_entry(BUY.pair, "limit", 0.001, 50_000, "GTC", NOW, "rules-v1", "long")
+    assert last() == ("total exposure over the limit",)
+    # Moving together, a second trade must fit into what is left of 75 USDT, and is sized to do so.
+    agent.market[BUY.pair]["tie ETH/USDT"] = 0.9
+    held.stake_amount = 50.0
+    assert not agent.confirm_trade_entry(BUY.pair, "limit", 0.001, 50_000, "GTC", NOW, "rules-v1", "long")
+    assert last() == ("linked pairs together over the limit",)
+    asked = agent.custom_stake_amount(pair=BUY.pair, current_time=NOW, current_rate=50_000, proposed_stake=50.0)
+    assert asked == 25.0 and agent.confirm_trade_entry(BUY.pair, "limit", asked / 50_000, 50_000, "GTC", NOW, "rules-v1", "long")
+    # With almost nothing left it still asks for the smallest stake, so that the gate refuses and records it.
+    held.stake_amount = 70.0
+    assert agent.custom_stake_amount(pair=BUY.pair, current_time=NOW, current_rate=50_000, proposed_stake=50.0) == 10.0
+    assert not agent.confirm_trade_entry(BUY.pair, "limit", 10 / 50_000, 50_000, "GTC", NOW, "rules-v1", "long")
+    assert last() == ("linked pairs together over the limit",)
+
+
+def test_what_the_gate_is_told_about_the_market_comes_from_the_past_only(monkeypatch):
+    ours, theirs = invented_candles(700), invented_candles(700)
+    theirs["close"] += 30 * np.cos(np.arange(700) / 7)  # another coin, moving partly with ours
+    frames = {"BTC/USDT": ours, "ETH/USDT": theirs}
+    feed = SimpleNamespace(
+        runmode=RunMode.BACKTEST, current_whitelist=lambda: list(frames),
+        get_pair_dataframe=lambda pair, timeframe: frames[pair],
+    )  # fmt: skip
+    agent = strategy(feed)
+    agent.populate_indicators(ours.copy(), {"pair": "BTC/USDT"})
+    whole = agent.market["BTC/USDT"]
+    assert list(whole.columns) == ["condition", "reach", "tie ETH/USDT"]
+    known = whole.iloc[-1]
+    assert known["condition"].startswith("up, ") and 0 < known["reach"] < 1 and -1 <= known["tie ETH/USDT"] <= 1
+    # Too little past: nothing is known, and what is not known is never read as a calm, unlinked market.
+    assert whole["condition"].iloc[0] == "unknown" and whole[["reach", "tie ETH/USDT"]].iloc[0].isna().all()
+    held = [SimpleNamespace(pair="ETH/USDT", stake_amount=40.0)]
+    reach, condition, linked = agent._facts("BTC/USDT", whole.index[0], held)
+    assert condition == "unknown" and linked == 40.0 and not reach > 0
+    assert risk.sized(agent.limits, reach, condition) == 0
+    # Whatever happens after an hour changes nothing of what was said at that hour.
+    cut = 600
+    for frame in frames.values():
+        frame.loc[cut:, ["open", "high", "low", "close"]] *= 3
+    agent.populate_indicators(ours.copy(), {"pair": "BTC/USDT"})
+    pd.testing.assert_frame_equal(agent.market["BTC/USDT"].iloc[:cut], whole.iloc[:cut])
+    assert not agent.market["BTC/USDT"].iloc[cut:].equals(whole.iloc[cut:])
 
 
 def test_a_missing_hour_marks_every_window_that_contains_it():

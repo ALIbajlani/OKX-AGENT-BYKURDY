@@ -1,0 +1,219 @@
+"""The one way a strategy may trade: its analysts propose, the risk gate decides, the journal records.
+
+A strategy built on this names its analysts and nothing else. It cannot change the gate, the size
+of a trade, the stop loss or the journal, and `python -m okx_agent.gated <Strategy>` checks that.
+"""
+
+import importlib
+import logging
+import sys
+from datetime import UTC, datetime, timedelta
+
+from freqtrade.enums import RunMode
+from freqtrade.persistence import Trade
+from freqtrade.strategy import IStrategy
+from pandas import DataFrame, Series
+
+from okx_agent import journal, regime, safety
+from okx_agent.analyst import WINDOW
+from okx_agent.risk import ClosedTrade, load_limits, review, room, silent, stop, stopped
+
+
+logger = logging.getLogger(__name__)
+STRATEGIES = safety.DEFAULT_CONFIG.parent / "strategies"
+
+
+class GatedStrategy(IStrategy):
+    """Connects analysts to Freqtrade through the risk gate. Experimental, not proven profitable."""
+
+    INTERFACE_VERSION = 3
+    analysts: tuple[type, ...] = ()  # the first one that proposes a purchase gets the trade, and closes it
+    timeframe = "1h"
+    can_short = False
+    process_only_new_candles = True
+    position_adjustment_enable = False
+    startup_candle_count = WINDOW
+    minimal_roi = {}
+
+    def __init__(self, config: dict) -> None:
+        # Read afresh for every strategy that is loaded, so a looser local file stops it right here.
+        try:
+            self.limits = load_limits()
+        except ValueError as refused:
+            journal.incident("risk.local.json", str(refused))
+            raise
+        super().__init__(config)
+
+    @property
+    def stoploss(self) -> float:
+        # A plain attribute would be silently replaced by a "stoploss" in the configuration.
+        return -self.limits.stop_loss
+
+    @stoploss.setter
+    def stoploss(self, value: float) -> None:
+        # Freqtrade writes the value back while loading; anything else is a change to refuse.
+        if value != -self.limits.stop_loss:
+            journal.incident("stop loss", f"something tried to set it to {value}")
+            raise ValueError("The stop loss is set in okx_agent/risk.py only")
+
+    def bot_start(self, **kwargs) -> None:
+        self.team = [make() for make in self.analysts]
+        self.proposals = {analyst.name: {} for analyst in self.team}
+        self.complete, self.market = {}, {}
+        mode = self.dp.runmode if self.dp else RunMode.OTHER
+        self.live, self.started = mode == RunMode.DRY_RUN, datetime.now(UTC)
+        run = "dry_run" if self.live else f"{journal.label or mode.value} {self.started:%F %T.%f}"
+        self.journals = {analyst.name: journal.Journal(run, analyst.name) for analyst in self.team}
+        self.journal = self.journals[self.team[0].name]
+        if self.live:
+            self.journal.period(self.started)
+
+    def bot_loop_start(self, current_time: datetime, **kwargs) -> None:
+        """Live only: a market that has gone quiet switches buying off until a person resumes it."""
+        if not self.live or stopped():
+            return
+        newest = []
+        for pair in self.dp.current_whitelist():
+            frame, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+            newest.append(None if frame.empty else frame["date"].iloc[-1].to_pydatetime())
+        if silent(newest, self.started, current_time, self.limits):
+            reason = f"no new OKX candle for {self.limits.max_silence}"
+            stop(reason)
+            journal.incident("watchdog", reason)
+
+    def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        pair = metadata["pair"]
+        if not self.live and len(dataframe) > WINDOW:
+            self.journal.period(dataframe["date"].iloc[WINDOW], dataframe["date"].iloc[-1])
+        # A window with a missing hour spans more time than its number of candles. Freqtrade may
+        # have filled the hole with invented candles, and those are the ones with no volume.
+        span = dataframe["date"] - dataframe["date"].shift(WINDOW - 1)
+        traded = dataframe["volume"].rolling(WINDOW).min() > 0
+        gapless = ((span == timedelta(hours=WINDOW - 1)) & traded).tolist()
+        for analyst in self.team:
+            actions = []
+            for end in range(1, len(dataframe) + 1):
+                # The analyst is handed only the past, so it cannot look ahead.
+                proposal = analyst.propose(pair, dataframe.iloc[max(0, end - WINDOW) : end])
+                self.proposals[analyst.name][pair, proposal.candle] = proposal
+                self.complete[pair, proposal.candle] = gapless[end - 1]
+                actions.append(proposal.action)
+            dataframe[f"proposal {analyst.name}"] = Series(actions, index=dataframe.index)
+        # What the gate needs to know about the market. It is worked out here, not by an analyst.
+        dataframe["condition"], dataframe["reach"] = regime.label(dataframe), regime.reach(dataframe)
+        market = dataframe.set_index("date")[["condition", "reach"]]
+        # How closely each other pair moved with this one over the last week. Kept beside the
+        # candles, not among them: Freqtrade's look-ahead check loads one pair at a time.
+        moves = dataframe.set_index("date")["close"].pct_change()
+        for other in self.dp.current_whitelist() if self.dp else []:
+            if other != pair:
+                theirs = self.dp.get_pair_dataframe(other, self.timeframe).set_index("date")["close"].pct_change()
+                market[f"tie {other}"] = moves.rolling(regime.WEEK).corr(theirs.reindex(moves.index))
+        self.market[pair] = market
+        return dataframe
+
+    def _facts(self, pair: str, candle: datetime, holding: list) -> tuple[float, str, float]:
+        """The usual day's range, the state of the market, and USDT held in pairs that move with this one."""
+        now = self.market[pair].loc[candle]
+        # A tie that is not known counts as a tie.
+        linked = sum(t.stake_amount for t in holding if not now.get(f"tie {t.pair}", float("nan")) < self.limits.linked)
+        return float(now["reach"]), str(now["condition"]), float(linked)
+
+    def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        dataframe["enter_tag"] = ""
+        for analyst in self.team:
+            wanted = (dataframe[f"proposal {analyst.name}"] == "buy") & (dataframe["enter_tag"] == "")
+            dataframe.loc[wanted, ["enter_long", "enter_tag"]] = (1, analyst.name)
+        return dataframe
+
+    def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
+        return dataframe  # leaving is decided in custom_exit, by the analyst that opened the trade
+
+    def custom_exit(self, pair, trade, current_time, current_rate, current_profit, **kwargs) -> str | None:
+        hour = current_time.replace(minute=0, second=0, microsecond=0)
+        proposal = self.proposals.get(trade.enter_tag, {}).get((pair, hour - timedelta(hours=1)))
+        return "exit_signal" if proposal and proposal.action == "sell" else None
+
+    def custom_stake_amount(self, pair, current_time, current_rate, proposed_stake, **kwargs) -> float:
+        """Never less than the smallest stake: a trade with no room is then refused, and recorded, by the gate."""
+        try:
+            hour = current_time.replace(minute=0, second=0, microsecond=0)
+            facts = self._facts(pair, hour - timedelta(hours=1), Trade.get_trades_proxy(is_open=True))
+            allowed = room(self.limits, *facts)
+        except Exception:
+            logger.exception("No size could be worked out for %s", pair)
+            allowed = 0.0
+        return min(proposed_stake, self.limits.max_stake, max(allowed, self.limits.min_stake))
+
+    def confirm_trade_entry(self, pair, order_type, amount, rate, time_in_force, current_time,
+                            entry_tag, side, **kwargs) -> bool:  # fmt: skip
+        # Freqtrade treats an exception here as "yes", so every failure must become "no".
+        try:
+            hour = current_time.replace(minute=0, second=0, microsecond=0)
+            proposal = self.proposals[entry_tag][pair, hour - timedelta(hours=1)]
+            closed = [
+                ClosedTrade(t.pair, t.close_date_utc, t.close_profit_abs)
+                for t in Trade.get_trades_proxy(is_open=False)
+            ]
+            holding = Trade.get_trades_proxy(is_open=True)
+            reach, condition, linked = self._facts(pair, proposal.candle, holding)
+            verdict = review(
+                proposal, amount * rate, current_time, [t.pair for t in holding], closed,
+                exposure=sum(t.stake_amount for t in holding),
+                complete=self.complete[pair, proposal.candle],
+                halted=bool(self.live and stopped()),
+                reach=reach, condition=condition, linked_exposure=linked,
+                limits=self.limits,
+            )  # fmt: skip
+            self.journals[entry_tag].record(proposal, verdict)
+            return side == "long" and verdict.approved
+        except Exception as error:
+            logger.exception("Risk gate failed for %s, entry refused", pair)
+            try:
+                journal.incident("risk gate", f"{pair}: {error!r}")
+            except Exception:
+                logger.exception("The refusal could not be recorded")
+            return False
+
+    def order_filled(self, pair, trade, order, current_time, **kwargs) -> None:
+        if order.ft_order_side != trade.exit_side:
+            return
+        result = trade.calculate_profit(order.safe_price)
+        reason = trade.exit_reason or order.ft_order_side
+        self.journals.get(trade.enter_tag, self.journal).close(
+            pair, reason, result.profit_ratio, result.profit_abs, current_time
+        )
+
+
+def ungated(name: str) -> list[str]:
+    """Why a strategy may not trade, even with pretend money. Empty when it only names its analysts."""
+    sys.path.insert(0, str(STRATEGIES))
+    try:
+        found = getattr(importlib.import_module(name), name, None)
+    except ImportError as error:
+        return [f"{name} cannot be loaded: {error}"]
+    finally:
+        sys.path.remove(str(STRATEGIES))
+    if not (isinstance(found, type) and issubclass(found, GatedStrategy) and found is not GatedStrategy):
+        return [f"{name} is not built on GatedStrategy, so its purchases would not pass the risk gate"]
+    reasons = []
+    for part in found.__mro__[: found.__mro__.index(GatedStrategy)]:
+        changed = sorted(key for key in vars(part) if not key.startswith(("__", "_abc_")) and key != "analysts")
+        reasons += [f"{part.__name__} changes {key}, which only GatedStrategy may define" for key in changed]
+    return reasons + ([] if found.analysts else [f"{name} names no analyst"])
+
+
+def main() -> int:
+    from okx_agent import gated  # as the strategies import it: run as a script, this file is another module
+
+    for name in sys.argv[1:]:
+        reasons = gated.ungated(name)
+        if reasons:
+            print(f"REFUSED: {'; '.join(reasons)}")
+            return 1
+        print(f"GATED: every purchase of {name} goes through the risk gate.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
