@@ -14,21 +14,22 @@ def _open() -> sqlite3.Connection:
 
 
 def record(
-    strategy: str, version: str, change: str, train: dict, test: dict, verdict: str,
+    strategy: str, version: str, data: str, change: str, train: dict, test: dict, verdict: str,
     parent: int | None = None,
 ) -> dict:  # fmt: skip
     db = _open()
     try:
+        # Measuring the same code again is not another look at the test period; a changed idea is.
         uses = db.execute(
-            "SELECT count(*) FROM experiments WHERE json_extract(test, '$.first')=?"
-            " AND json_extract(test, '$.last')=?",
-            (test["first"], test["last"]),
+            "SELECT count(DISTINCT version) FROM experiments WHERE json_extract(test, '$.first')=?"
+            " AND json_extract(test, '$.last')=? AND version<>?",
+            (test["first"], test["last"], version),
         ).fetchone()[0]
         made = db.execute(
-            "INSERT INTO experiments (created, strategy, version, parent, change, train, test,"
-            " test_uses, verdict) VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO experiments (created, strategy, version, data, parent, change, train, test,"
+            " test_uses, verdict) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (
-                datetime.now(UTC).isoformat(timespec="seconds"), strategy, version, parent, change,
+                datetime.now(UTC).isoformat(timespec="seconds"), strategy, version, data, parent, change,
                 json.dumps(train), json.dumps(test), uses, verdict,
             ),
         )  # fmt: skip

@@ -66,36 +66,106 @@ def test_results_are_measured_beside_the_market():
     assert sum(found["market"].values()) == pytest.approx(1, abs=1e-3)
     assert sum(part["trades"] for part in found["by_condition"].values()) == 3
     assert set(found["by_condition"]) <= set(found["market"])
+    assert found["interval"] is None  # three trades say nothing about an average
     empty = evaluate.measure(trades.iloc[:0], candles, dates[500], dates[900], stake=50)
     assert (empty["trades"], empty["profit"], empty["drawdown"], empty["by_condition"]) == (0, 0.0, 0.0, {})
+    assert empty["interval"] is None
+
+
+def test_the_range_of_an_average_trade_is_only_given_for_enough_trades():
+    random = np.random.default_rng(5)
+    clear, noisy = pd.Series(random.normal(1.0, 0.5, 60)), pd.Series(random.normal(0.2, 3.0, 60))
+    low, high = evaluate.interval(clear)
+    spread = 1.96 * clear.std() / np.sqrt(len(clear))  # what the textbook gives for trades that stand alone
+    assert low == pytest.approx(clear.mean() - spread, abs=0.02) and high == pytest.approx(clear.mean() + spread, abs=0.02)
+    assert low > 0
+    low, high = evaluate.interval(noisy)
+    assert low < 0 < high  # a gain like this one can come from chance alone
+    assert evaluate.interval(clear) == evaluate.interval(clear)  # the same trades, the same answer
+    assert evaluate.interval(clear.iloc[: evaluate.MIN_TRADES - 1]) is None
+    assert evaluate.interval(pd.Series([2.0] * 40)) == [2.0, 2.0]
+
+
+def test_prices_have_a_fingerprint_that_any_changed_number_changes():
+    candles = {"BTC/USDT": invented_candles(), "ETH/USDT": invented_candles()}
+    mark = evaluate.fingerprint(candles)
+    assert len(mark) == 12 and mark == evaluate.fingerprint(dict(reversed(candles.items())))
+    changed = {**candles, "ETH/USDT": candles["ETH/USDT"].copy()}
+    changed["ETH/USDT"].loc[700, "close"] += 0.01
+    assert evaluate.fingerprint(changed) != mark
+    assert evaluate.fingerprint({**candles, "ETH/USDT": candles["ETH/USDT"].iloc[:-1]}) != mark
+    assert evaluate.fingerprint({"BTC/USDT": candles["BTC/USDT"]}) != mark
 
 
 @pytest.mark.parametrize(
-    ("train", "test", "trades", "expected"),
+    ("train", "test", "trades", "low", "expected"),
     [
-        (5, 5, 30, "candidate"),
-        (5, 5, 29, "too_few_trades"),
-        (5, -1, 30, "good_only_on_seen"),
-        (5, 0, 30, "good_only_on_seen"),
-        (-5, -1, 30, "fails"),
-        (-5, 5, 30, "inconsistent"),
+        (5, 5, 30, 0.01, "candidate"),
+        (5, 5, 30, 0.0, "may_be_chance"),
+        (5, 5, 30, -0.2, "may_be_chance"),
+        (5, 5, 29, None, "too_few_trades"),
+        (5, -1, 30, -0.3, "good_only_on_seen"),
+        (5, 0, 30, -0.1, "good_only_on_seen"),
+        (-5, -1, 30, -0.3, "fails"),
+        (-5, 5, 30, 0.01, "inconsistent"),
     ],
 )
-def test_the_verdict_needs_enough_trades_and_a_gain_on_both_periods(train, test, trades, expected):
-    assert evaluate.verdict({"profit": train}, {"profit": test, "trades": trades}) == expected
+def test_the_verdict_needs_enough_trades_and_a_gain_beyond_chance(train, test, trades, low, expected):
+    kept = {"profit": test, "trades": trades, "interval": None if low is None else [low, low + 1]}
+    assert evaluate.verdict({"profit": train}, kept) == expected
 
 
 def part(first="2026-01-01", profit=1.0):
     return {"first": first, "last": "2026-02-01", "profit": profit, "trades": 40}
 
 
-def test_memory_counts_how_often_a_test_period_was_used():
-    one = memory.record("S", "v1", "first idea", part(), part(), "candidate")
-    two = memory.record("S", "v2", "second idea", part(), part(), "fails", parent=one["id"])
-    other = memory.record("S", "v2", "new data", part(), part("2026-03-01"), "fails")
-    assert (one["test_uses"], two["test_uses"], other["test_uses"]) == (0, 1, 0)
-    assert list(memory.experiments()) == [1, 2, 3] and memory.experiments()[2]["parent"] == 1
-    assert memory.experiments()[1]["test"]["profit"] == 1.0
+def test_memory_counts_how_many_other_versions_a_test_period_has_judged():
+    one = memory.record("S", "v1", "d1", "first idea", part(), part(), "candidate")
+    two = memory.record("S", "v2", "d1", "second idea", part(), part(), "fails", parent=one["id"])
+    other = memory.record("S", "v2", "d2", "new data", part(), part("2026-03-01"), "fails")
+    again = memory.record("S", "v2", "d1", "the second idea once more", part(), part(), "fails")
+    third = memory.record("S", "v3", "d1", "third idea", part(), part(), "fails")
+    # Measuring the same code twice is not a second look; a new idea is.
+    assert [e["test_uses"] for e in (one, two, other, again, third)] == [0, 1, 0, 1, 2]
+    assert list(memory.experiments()) == [1, 2, 3, 4, 5] and memory.experiments()[2]["parent"] == 1
+    assert memory.experiments()[1]["test"]["profit"] == 1.0 and (one["data"], other["data"]) == ("d1", "d2")
+
+
+def test_a_journal_from_before_fingerprints_still_opens():
+    db = sqlite3.connect(journal.JOURNAL)
+    db.execute(
+        "CREATE TABLE experiments (id INTEGER PRIMARY KEY, created TEXT NOT NULL, strategy TEXT NOT NULL,"
+        " version TEXT NOT NULL, parent INTEGER, change TEXT NOT NULL, train TEXT NOT NULL, test TEXT NOT NULL,"
+        " test_uses INTEGER NOT NULL, verdict TEXT NOT NULL)"
+    )
+    db.execute("INSERT INTO experiments VALUES (1,'t','S','v0',NULL,'old','{\"profit\": 1}','{\"profit\": 2}',0,'fails')")
+    db.commit()
+    db.close()
+    old = memory.experiments()[1]
+    new = memory.record("S", "v1", "d1", "new", part(), part(), "fails", parent=1)
+    assert old["data"] is None and new["data"] == "d1"
+    told = evaluate.report(new | {"train": full(), "test": full()}, old)
+    assert "cannot be compared" in told and "Against experiment" not in told
+
+
+def full(profit=1.0, trades=40, interval=(-0.2, 0.4)):
+    return {
+        "first": "2026-01-01T00:00:00+00:00", "last": "2026-02-01T00:00:00+00:00", "trades": trades, "wins": 9,
+        "profit": profit, "drawdown": 2.0, "hold": 3.0, "market": {}, "by_condition": {},
+        "interval": interval and list(interval),
+    }  # fmt: skip
+
+
+def test_the_report_gives_the_range_and_compares_only_on_the_same_prices():
+    base = {"id": 2, "strategy": "S", "version": "v", "change": "c", "test_uses": 0, "parent": 1, "data": "abc"}
+    found = base | {"train": full(), "test": full(trades=12, interval=None), "verdict": "too_few_trades"}
+    told = evaluate.report(found, found | {"id": 1, "test": full(profit=0.25)})
+    assert "prices abc" in told and "between -0.20 and +0.40 USDT" in told
+    assert "too few trades to give a range" in told
+    assert "Against experiment 1 on the test period: +0.75 USDT, -28 trades" in told
+    elsewhere = evaluate.report(found, found | {"id": 1, "data": "other"})
+    assert "Experiment 1 was measured on other prices" in elsewhere and "Against" not in elsewhere
+    assert "MAY BE CHANCE" in evaluate.report(found | {"verdict": "may_be_chance"})
 
 
 def test_a_real_run_keeps_the_periods_apart_and_is_remembered(tmp_path, instruments):  # noqa: F811
@@ -121,5 +191,14 @@ def test_a_real_run_keeps_the_periods_apart_and_is_remembered(tmp_path, instrume
     assert (bought, kept) == (train["trades"], test["trades"])
 
     again = evaluate.run("AgentStrategy", "same again", found["id"], data=data, instruments=instruments)
-    assert again["test_uses"] == 1 and again["version"] == found["version"]
+    assert again["test_uses"] == 0 and again["version"] == found["version"]
     assert again["test"] == test and "Against experiment 1" in evaluate.report(again, found)
+    assert len(found["data"]) == 12 and again["data"] == found["data"]
+
+    # One changed price in the files is another set of prices, and is not compared with the old result.
+    handler = get_datahandler(data, "feather")
+    moved = handler.ohlcv_load("ETH/USDT", "1h", CandleType.SPOT)
+    moved.loc[len(moved) - 5, "volume"] += 1.0
+    handler.ohlcv_store("ETH/USDT", "1h", moved, CandleType.SPOT)
+    later = evaluate.run("AgentStrategy", "after a correction", found["id"], data=data, instruments=instruments)
+    assert later["data"] != found["data"] and "cannot be compared" in evaluate.report(later, found)

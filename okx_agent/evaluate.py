@@ -8,6 +8,7 @@ import hashlib
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from freqtrade.exceptions import FreqtradeException
 from pandas import DataFrame, Timedelta, Timestamp
@@ -20,6 +21,7 @@ from okx_agent.risk import load_limits
 TEST_SHARE = 0.3  # the last part of the data, never used to choose or tune anything
 MIN_TRADES = 30  # fewer trades than this on the test period decide nothing
 MIN_TRAIN, MIN_TEST = Timedelta(days=30), Timedelta(days=14)
+REDRAWS, SURE = 2000, 0.95  # for the range of an average trade
 PACKAGE = Path(__file__).parent
 HOUR = Timedelta(hours=1)
 
@@ -29,6 +31,27 @@ def version(strategy_file: Path) -> str:
     parts = [strategy_file, PACKAGE / "analyst.py", PACKAGE / "risk.py"]
     text = b"".join(path.read_bytes() for path in parts) + repr(load_limits()).encode()
     return hashlib.sha256(text).hexdigest()[:12]
+
+
+def fingerprint(candles: dict[str, DataFrame]) -> str:
+    """Changes whenever any candle that was used changes, so results on other prices are not compared."""
+    mark = hashlib.sha256()
+    for pair in sorted(candles):
+        columns = candles[pair][["date", "open", "high", "low", "close", "volume"]]
+        mark.update(pair.encode() + columns.to_csv(index=False, date_format="%Y-%m-%dT%H:%M").encode())
+    return mark.hexdigest()[:12]
+
+
+def interval(profits: pd.Series) -> list[float] | None:
+    """Where the average profit of one trade lies, 95 times in 100, if the same trades are drawn again.
+
+    A range that reaches zero means the result can come from chance alone. The trades are drawn as if
+    each stood alone. They do not, because losses come in runs, so the true range is wider than this.
+    """
+    if len(profits) < MIN_TRADES:
+        return None
+    drawn = np.random.default_rng(0).choice(profits.to_numpy(float), (REDRAWS, len(profits))).mean(axis=1)
+    return [round(float(edge), 4) for edge in np.quantile(drawn, [(1 - SURE) / 2, (1 + SURE) / 2])]
 
 
 def periods(candles: dict[str, DataFrame]) -> tuple[Timestamp, Timestamp, Timestamp]:
@@ -70,6 +93,7 @@ def measure(
         "trades": len(trades),
         "wins": int((trades["profit_abs"] > 0).sum()) if len(trades) else 0,
         "profit": round(float(trades["profit_abs"].sum()), 4) if len(trades) else 0.0,
+        "interval": interval(trades["profit_abs"]),
         "drawdown": round(float((running.cummax().clip(lower=0) - running).max()), 4) if len(trades) else 0.0,
         "hold": round(sum(stake * (f["close"].iloc[-1] / f["open"].iloc[0] - 1) for f in inside.values()), 4),
         "market": {name: round(count / hours, 4) for name, count in market.items()},
@@ -82,7 +106,9 @@ def verdict(train: dict, test: dict) -> str:
         return "too_few_trades"
     if test["profit"] <= 0:
         return "good_only_on_seen" if train["profit"] > 0 else "fails"
-    return "candidate" if train["profit"] > 0 else "inconsistent"
+    if train["profit"] <= 0:
+        return "inconsistent"
+    return "candidate" if test["interval"][0] > 0 else "may_be_chance"
 
 
 def run(
@@ -114,7 +140,9 @@ def run(
     finally:
         journal.label = None
     train, test = results
-    return memory.record(strategy, version(strategy_file), change, train, test, verdict(train, test), parent)
+    return memory.record(
+        strategy, version(strategy_file), fingerprint(candles), change, train, test, verdict(train, test), parent
+    )
 
 
 def local_candles(data: Path | None = None) -> dict[str, DataFrame]:
@@ -140,18 +168,30 @@ WORDS = {
     "fails": "FAILS: it lost on the prices it could study and on the ones kept aside.",
     "good_only_on_seen": "FAILS ON NEW PRICES: it gained only on the period it could study.",
     "inconsistent": "INCONSISTENT: it gained on the test period but lost on the one before.",
-    "candidate": "CANDIDATE for paper trading: it gained on both periods. This is not proof of profit.",
+    "may_be_chance": "MAY BE CHANCE: it gained on both periods, but the average trade on the test period"
+    " cannot be told apart from zero.",
+    "candidate": "CANDIDATE for paper trading: it gained on both periods, beyond what chance explains."
+    " This is not proof of profit.",
 }
 
 
 def report(found: dict, before: dict | None = None) -> str:
-    lines = [f"Experiment {found['id']}: {found['strategy']} (version {found['version']}): {found['change']}"]
+    lines = [
+        f"Experiment {found['id']}: {found['strategy']} (version {found['version']},"
+        f" prices {found['data'] or 'not recorded'}): {found['change']}"
+    ]
     for name in ("train", "test"):
         part = found[name]
         lines.append(
             f"  {name:5} {part['first'][:10]} to {part['last'][:10]}: {part['trades']} trades,"
             f" {part['wins']} won, {part['profit']:+.2f} USDT, worst drop {part['drawdown']:.2f},"
             f" holding instead {part['hold']:+.2f}"
+        )
+        edges = part.get("interval")
+        lines.append(
+            f"          an average trade lies between {edges[0]:+.2f} and {edges[1]:+.2f} USDT"
+            if edges
+            else f"          too few trades to give a range for an average trade (under {MIN_TRADES})"
         )
         for condition, result in sorted(part["by_condition"].items()):
             share = part["market"].get(condition, 0)
@@ -162,14 +202,19 @@ def report(found: dict, before: dict | None = None) -> str:
     lines.append("  " + WORDS[found["verdict"]])
     if found["test_uses"]:
         lines.append(
-            f"  This test period had already been looked at by {found['test_uses']} earlier experiments."
+            f"  This test period had already judged {found['test_uses']} other versions."
             " The more often it is used to choose between ideas, the less a good result on it means."
         )
-    if before:
+    if before and before["data"] == found["data"]:
         lines.append(
             f"  Against experiment {before['id']} on the test period:"
             f" {found['test']['profit'] - before['test']['profit']:+.2f} USDT,"
             f" {found['test']['trades'] - before['test']['trades']:+d} trades."
+        )
+    elif before:
+        lines.append(
+            f"  Experiment {before['id']} was measured on other prices, or before prices were recorded,"
+            " so the two results cannot be compared. Measure its strategy again on these prices first."
         )
     return "\n".join(lines)
 

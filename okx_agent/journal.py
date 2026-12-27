@@ -51,8 +51,9 @@ CREATE TABLE IF NOT EXISTS experiments (
     change TEXT NOT NULL,        -- what is different and why, in words
     train TEXT NOT NULL,         -- JSON: the period that could be studied, and the results on it
     test TEXT NOT NULL,          -- JSON: the same for the period that was kept aside
-    test_uses INTEGER NOT NULL,  -- how many earlier experiments had already looked at that test period
-    verdict TEXT NOT NULL
+    test_uses INTEGER NOT NULL,  -- how many other versions had already been judged on that test period
+    verdict TEXT NOT NULL,
+    data TEXT                    -- fingerprint of the candles it was measured on
 );
 """
 
@@ -60,8 +61,9 @@ CREATE TABLE IF NOT EXISTS experiments (
 def connect(path: Path) -> sqlite3.Connection:
     db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     db.executescript(SCHEMA)
-    if "closed" not in [column[1] for column in db.execute("PRAGMA table_info(decisions)")]:
-        db.execute("ALTER TABLE decisions ADD COLUMN closed TEXT")
+    for table, column in (("decisions", "closed"), ("experiments", "data")):  # added after the first version
+        if column not in [found[1] for found in db.execute(f"PRAGMA table_info({table})")]:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
     return db
 
 

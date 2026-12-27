@@ -27,6 +27,13 @@ https://github.com/Jakeschincariol/day-trader-skill (commit 3d0f4ef).
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
+## Vibe-Trading
+
+Two ideas in `okx_agent/evaluate.py` come from https://github.com/HKUDS/Vibe-Trading (MIT, commit e3cc15a):
+a range for a result found by drawing the observations again (`agent/backtest/validation.py`), and a
+fingerprint of the input data that results are tied to (`agent/backtest/frozen.py`). They are written
+anew here and no code was copied.
+
 ## Vazirmatn
 
 The font in `dashboard/fonts` is under the SIL Open Font License, see `dashboard/fonts/OFL.txt`.
