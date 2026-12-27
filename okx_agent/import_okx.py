@@ -1,6 +1,8 @@
 """Turns OKX candle files (.csv or .zip) in user_data/data/okx_raw into Freqtrade data.
 
 Every run rebuilds the 1h candles from all raw files, which are never changed.
+Candles of a perpetual swap (BTC-USDT-SWAP) are kept apart, in Freqtrade's folder for futures: they are
+never a pair to trade, only what `basis` compares the coin with.
 Other OKX downloads in the folder (trades, order books, funding rates) are left alone.
 """
 
@@ -20,6 +22,7 @@ from okx_agent.market_data import OKX_DATA, gaps
 RAW = OKX_DATA.parent / "okx_raw"
 HOUR = pd.Timedelta(hours=1)
 PRICES = ["open", "high", "low", "close"]
+SWAP = "-SWAP"
 # Our name -> the names accepted in the file's header.
 COLUMNS = {
     "instrument": ("instrument_name", "instId"),
@@ -27,6 +30,14 @@ COLUMNS = {
     "volume": ("vol",),
     "confirm": ("confirm",),
 } | {name: (name,) for name in PRICES}
+
+
+def _market(instrument: str) -> tuple[str, CandleType]:
+    """Freqtrade's name for an OKX instrument, and its market: BTC-USDT-SWAP is the perpetual swap BTC/USDT:USDT."""
+    if not instrument.endswith(SWAP):
+        return instrument.replace("-", "/"), CandleType.SPOT
+    base, quote = instrument.removesuffix(SWAP).split("-")
+    return f"{base}/{quote}:{base if quote == 'USD' else quote}", CandleType.FUTURES
 
 
 def _candles(opened: Callable) -> pd.DataFrame | None:
@@ -111,21 +122,22 @@ def _hourly(instrument: str, frame: pd.DataFrame) -> pd.DataFrame:
 def import_folder(
     raw: Path = RAW, target: Path = OKX_DATA, skipped: list[str] | None = None
 ) -> dict[str, pd.DataFrame]:
-    """`skipped` receives the names of the files that are not candles."""
+    """`skipped` receives the names of the files that are not candles. A swap comes back under Freqtrade's name for it."""
     skipped = [] if skipped is None else skipped
     frames = [_normalise(name, frame) for name, frame in _csv_files(raw, skipped)]
     if not frames:
         other = f" {len(skipped)} files there are not candles, such as {skipped[0]}." if skipped else ""
         raise FileNotFoundError(f"No candle files (.csv or .zip) in {raw}.{other}")
     everything = pd.concat(frames)
-    result = {
-        str(instrument).replace("-", "/"): _hourly(str(instrument), group)
-        for instrument, group in everything.groupby("instrument")
-    }
+    # Every instrument is checked before anything is written: one bad file stops the whole import.
+    hourly = {str(instrument): _hourly(str(instrument), group) for instrument, group in everything.groupby("instrument")}
     target.mkdir(parents=True, exist_ok=True)
     handler = get_datahandler(target, "feather")
-    for pair, candles in result.items():
-        handler.ohlcv_store(pair, "1h", candles, CandleType.SPOT)
+    result = {}
+    for instrument, candles in hourly.items():
+        pair, market = _market(instrument)
+        handler.ohlcv_store(pair, "1h", candles, market)
+        result[pair] = candles
     return result
 
 
