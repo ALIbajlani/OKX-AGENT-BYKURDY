@@ -27,6 +27,7 @@ MIN_TRADES = 30  # fewer trades than this on the test period decide nothing
 MIN_TRAIN, MIN_TEST = Timedelta(days=30), Timedelta(days=14)
 REDRAWS = 20000  # for the range of an average trade
 BEST = 3  # a gain that rests on this many trades is not a rule
+PARTS = 4  # a period is cut into this many equal stretches, to see whether a result holds through time
 PACKAGE = Path(__file__).parent
 COST = float(backtest.COST)
 HOUR = Timedelta(hours=1)
@@ -136,11 +137,23 @@ def measure(
         # The cost a side at which these same trades end at nothing. Below zero: they lose even for free.
         "breakeven": round((float(trades["profit_abs"].sum()) + costs) / turnover, 6) if turnover else None,
         "without_best": round(float(trades["profit_abs"].sort_values().iloc[:-BEST].sum()), 4) if enough else None,
+        "parts": through_time(trades, first, last),
         "drawdown": round(float((running.cummax().clip(lower=0) - running).max()), 4) if len(trades) else 0.0,
         "hold": round(sum(stake * (f["close"].iloc[-1] / f["open"].iloc[0] - 1) for f in inside.values()), 4),
         "market": {name: round(count / hours, 4) for name, count in market.items()},
         "by_condition": by_condition,
     }
+
+
+def through_time(trades: DataFrame, first: Timestamp, last: Timestamp) -> list[dict]:
+    """The same result cut into equal stretches of time, by the hour each trade opened in."""
+    span = (last + HOUR - first) / PARTS
+    found = [{"first": (first + span * k).floor("h").isoformat(), "trades": 0, "profit": 0.0} for k in range(PARTS)]
+    for trade in trades.itertuples():
+        part = found[min(max(int((trade.open_date - first) / span), 0), PARTS - 1)]
+        part["trades"] += 1
+        part["profit"] = round(part["profit"] + trade.profit_abs, 4)
+    return found
 
 
 def studied(train: dict) -> str:
@@ -314,6 +327,14 @@ def report(found: dict, before: dict | None = None) -> str:
             )  # fmt: skip
         if part.get("without_best") is not None:
             lines.append(f"          without its {BEST} best trades: {part['without_best']:+.2f} USDT")
+        if part.get("parts") and part["trades"]:
+            gained = sum(piece["profit"] > 0 for piece in part["parts"])
+            lines.append(
+                f"          in {len(part['parts'])} equal stretches of time: "
+                + ", ".join(f"{piece['profit']:+.2f} ({piece['trades']} trades)" for piece in part["parts"])
+                + f". It gained in {gained} of {len(part['parts'])}"
+                + (", so the gain came from only a part of the period." if part["profit"] > 0 and gained * 2 <= PARTS else ".")
+            )
         for condition, result in sorted(part["by_condition"].items()):
             share = part["market"].get(condition, 0)
             lines.append(

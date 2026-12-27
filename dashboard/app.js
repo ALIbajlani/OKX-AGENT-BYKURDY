@@ -621,6 +621,12 @@ function experimentsPane() {
           : line(T(`دفعت ${paid} تكاليف. تصبح النتيجة صفراً عند تكلفة `, `It paid ${paid} in costs. The result is zero at a cost of `), rate(edge), T(' للجهة، وافتراضنا ', ' a side; we assume '), rate(side), '.',
             edge < side ? T(' أي أنها تخسر بالتكلفة المفترضة.', ' So it loses at the assumed cost.') : edge < 2 * side ? T(' لو تضاعفت التكلفة لخسرت.', ' At twice the assumed cost it loses.') : null);
       const best = part.without_best === null || part.without_best === undefined ? null : line(T('دون أفضل 3 صفقات: ', 'Without its 3 best trades: '), usdt(part.without_best), '.');
+      // The same result in equal stretches of time: a gain from one stretch alone is not a rule.
+      const gained = (part.parts ?? []).filter((x) => x.profit > 0).length, count = (part.parts ?? []).length;
+      const pieces = count && part.trades ? line(T(`على ${whole(count)} أجزاء متساوية من الزمن: `, `In ${whole(count)} equal stretches of time: `),
+        part.parts.flatMap((x, i) => [i ? T('، ', ', ') : null, h('bdi', { dir: 'ltr' }, signed(x.profit))]), '\u00a0USDT. ',
+        T(`ربحت في ${whole(gained)} من ${whole(count)}.`, `It gained in ${whole(gained)} of ${whole(count)}.`),
+        part.profit > 0 && gained * 2 <= count ? T(' الربح جاء من جزء من الفترة فقط.', ' The gain came from only a part of the period.') : null) : null;
       if (part.trades === undefined) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(newest.verdict === 'may_look'
         ? T('ما زالت مغلقة. هذه الفكرة كسبت حق فتحها مرة واحدة، بهذا الأمر في مجلد المشروع:', 'Still closed. This idea earned one look at it, with this command in the project folder:')
         : T('ما زالت مغلقة، وهذه الفكرة لم تكسب حق فتحها.', 'Still closed, and this idea has not earned a look at it.')),
@@ -628,14 +634,14 @@ function experimentsPane() {
       // A later look at the same period is held to more than the usual range.
       const held = part.chance === undefined ? null : line(T(`كانت هذه النظرة رقم ${whole(newest.test_uses + 1)} إلى الفترة المقفلة، فتُرك للصدفة `, `This was look number ${whole(newest.test_uses + 1)} at the kept-aside period, which left luck `), room(part.chance), T('.', ' of room.'),
         part.bar === null ? null : [T(' بهذا القدر لا يقل متوسط الصفقة عن ', ' With that little room an average trade is worth at least '), usdt(part.bar), '.', part.bar > 0 ? null : T(' وهذا لا يتجاوز الصفر.', ' That does not clear zero.')]);
-      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(T(`${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `Only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)), cost, held));
+      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(T(`${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `Only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)), cost, held, pieces));
       const beyond = edges[0] > 0 || edges[1] < 0;
       // At a later look the usual range can clear zero while what the idea is held to does not.
       const short = edges[0] > 0 && typeof part.bar === 'number' && part.bar <= 0;
       return h('li', {}, icon(short ? 'wait' : beyond ? (edges[0] > 0 ? 'yes' : 'no') : 'wait'), h('span', {}, h('b', {}, name),
         line(T('متوسط الصفقة بين ', 'An average trade lies between '), h('bdi', { dir: 'ltr' }, signed(edges[0])), T(' و', ' and '), usdt(edges[1]), '. ',
           short ? T('المجال المعتاد فوق الصفر، لكنه لا يكفي في نظرة لاحقة.', 'The usual range is above zero, but that is not enough at a later look.')
-            : beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')), held, cost, best));
+            : beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')), held, cost, best, pieces));
     })),
     h('p', { class: 'muted' }, T('المجال يحوي متوسط الصفقة 95 مرة من 100 لو أُعيد سحب الصفقات نفسها. الصفقات ليست مستقلة تماماً، فالمجال الحقيقي أوسع. ', 'The range holds the average trade 95 times in 100 if the same trades are drawn again. Trades are not fully independent, so the true range is wider. '),
       newest.data ? T('بصمة الأسعار المستخدمة: ', 'Fingerprint of the prices used: ') : null, newest.data ? h('bdi', { dir: 'ltr' }, newest.data) : null,

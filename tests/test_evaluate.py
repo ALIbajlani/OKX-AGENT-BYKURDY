@@ -75,9 +75,34 @@ def test_results_are_measured_beside_the_market():
     # Before costs the three trades lost 1 - 0.449 USDT, so no cost at all would have made them gain.
     assert found["breakeven"] == pytest.approx((-1.0 + paid) / (0.5 * 598.9), abs=1e-6) and found["breakeven"] < 0
     assert found["without_best"] is None  # too few trades to speak of its best ones
+    # The 401 hours in four equal stretches: one trade opened in each of the first three.
+    assert [(piece["trades"], piece["profit"]) for piece in found["parts"]] == [(1, 4.0), (1, -6.0), (1, 1.0), (0, 0.0)]
+    assert [piece["first"] for piece in found["parts"]] == [dates[at].isoformat() for at in (500, 600, 700, 800)]
     empty = evaluate.measure(trades.iloc[:0], candles, dates[500], dates[900], stake=50)
     assert (empty["trades"], empty["profit"], empty["drawdown"], empty["by_condition"]) == (0, 0.0, 0.0, {})
-    assert empty["interval"] is None
+    assert empty["interval"] is None and [piece["trades"] for piece in empty["parts"]] == [0, 0, 0, 0]
+
+
+def test_a_gain_from_one_stretch_of_time_is_said_to_be_so():
+    candles = {"BTC/USDT": invented_candles()}
+    dates = candles["BTC/USDT"]["date"]
+    # Forty trades from hour 456 on, five hours apart: the first ten gain much, the rest lose a little.
+    lumpy = evaluate.measure(many([5.0] * 10 + [-0.5] * 30), candles, dates[456], dates[456 + 799], stake=50)
+    assert [(piece["trades"], piece["profit"]) for piece in lumpy["parts"]] == [(40, 35.0), (0, 0.0), (0, 0.0), (0, 0.0)]
+    spread = many([5.0] * 10 + [-0.5] * 30)
+    spread["open_date"] = pd.date_range(dates[456], periods=40, freq="20h")
+    lumpy = evaluate.measure(spread, candles, dates[456], dates[456 + 799], stake=50)
+    assert [(piece["trades"], piece["profit"]) for piece in lumpy["parts"]] == [(10, 50.0), (10, -5.0), (10, -5.0), (10, -5.0)]
+    assert sum(piece["profit"] for piece in lumpy["parts"]) == lumpy["profit"] == 35.0
+    base = {"id": 1, "strategy": "S", "version": "v", "data": "d", "change": "c", "test_uses": 0, "parent": None}
+    told = evaluate.report(base | {"train": lumpy, "test": {"first": "2026-03-01", "last": "2026-04-01"}, "verdict": "may_look"})
+    assert "in 4 equal stretches of time: +50.00 (10 trades), -5.00 (10 trades), -5.00 (10 trades), -5.00 (10 trades)" in told
+    assert "It gained in 1 of 4, so the gain came from only a part of the period." in told
+    steady = many([1.0] * 40)
+    steady["open_date"] = pd.date_range(dates[456], periods=40, freq="20h")
+    steady = evaluate.measure(steady, candles, dates[456], dates[456 + 799], stake=50)
+    told = evaluate.report(base | {"train": steady, "test": steady, "verdict": "candidate"})
+    assert told.count("It gained in 4 of 4.") == 2 and "only a part" not in told
 
 
 def test_the_range_of_an_average_trade_is_only_given_for_enough_trades():
