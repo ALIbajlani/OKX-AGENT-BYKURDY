@@ -58,6 +58,14 @@ CHECKS['funding-trend-v1'] = {
   'funding: not known for this hour': [T('التمويل: غير معروف لهذه الساعة، فلا شراء', 'Funding: not known for this hour, so nothing is bought'), null, null, 'against'],
   'funding: those betting on a fall are paying': [T('التمويل سالب: المراهنون على الهبوط هم من يدفعون', 'Funding is negative: those betting on a fall are the ones paying'), 'funding_pct', null, 'note'],
 };
+// The same shape with the second source: how far the swap stands above the coin.
+CHECKS['basis-trend-v1'] = {
+  ...CHECKS['rules-v2'],
+  'basis is known': [T('الفرق بين سعر العقد وسعر العملة معروف لهذه الساعة', 'The gap between the swap and the coin is known for this hour')],
+  'the swap is not dearer than usual': [T('العقد ليس أغلى من المعتاد (فرق اليوم مقابل سقف الشهر، %)', 'The swap is not dearer than usual (today\'s gap against the month\'s ceiling, %)'), 'basis_pct', 'basis_ceiling_pct'],
+  'basis: not known for this hour': [T('الفرق بين العقد والعملة: غير معروف لهذه الساعة، فلا شراء', 'The gap between the swap and the coin: not known for this hour, so nothing is bought'), null, null, 'against'],
+  'basis: the swap is cheaper than the coin': [T('العقد أرخص من العملة نفسها', 'The swap is cheaper than the coin itself'), 'basis_pct', null, 'note'],
+};
 // The exit study buys as the baseline does, so it shows the baseline's checks.
 CHECKS['trail-exit-v1'] = CHECKS['time-exit-v1'] = CHECKS['rules-v2'];
 // The same rule read from four-hour candles: its lengths are the same stretches of time.
@@ -74,6 +82,7 @@ const SIGNALS = {
   'regime-trend-v1': T('لأن السعر تراجع عن قمة الأسبوع بمقدار حركة يوم معتاد، أو لأن السوق انقلب هابطاً', 'because the price fell a usual day\'s range below the week\'s top, or the market turned down'),
   'squeeze-breakout-v1': T('لأن السعر عاد تحت متوسط 20 ساعة', 'because the price closed back below its 20-hour average'),
   'funding-trend-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
+  'basis-trend-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
   'time-exit-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين', 'because the price closed below its lowest close of two days'),
   'rules-v2-4h': T('لأن شمعة 4 ساعات أغلقت تحت أدنى إغلاق في يومين', 'because a four-hour candle closed below the lowest close of two days'),
   'trail-exit-v1': T('لأن السعر أغلق تحت أدنى إغلاق في يومين، أو تراجع عن قمة الأسبوع بمقدار حركة يوم معتاد', 'because the price closed below its lowest close of two days, or fell a usual day\'s range below the week\'s top'),

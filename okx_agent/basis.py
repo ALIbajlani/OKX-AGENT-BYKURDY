@@ -37,9 +37,10 @@ def load(pair: str, folder: Path | None = None) -> pd.Series:
     return (perpetual / coin - 1).dropna().rename("basis")
 
 
-def lacking(pair: str, folder: Path | None = None) -> pd.Series:
-    """How many of the coin's hours have no basis, by month (2025-03). Empty when none is missing."""
+def lacking(pair: str, folder: Path | None = None, since: pd.Timestamp | None = None) -> pd.Series:
+    """How many of the coin's hours, from `since` on, have no basis, by month (2025-03). Empty when none is missing."""
     hours = _closes(pair, folder or OKX_DATA, CandleType.SPOT).index
+    hours = hours if since is None else hours[hours >= since]
     missing = hours[~hours.isin(load(pair, folder).index)]
     return pd.Series(missing.strftime("%Y-%m")).value_counts().sort_index()
 
@@ -48,9 +49,14 @@ def main() -> int:
     """Says what is there and what is missing. No basis is printed: most of the hours belong to the kept-aside period."""
     pairs = safety.effective_config()["exchange"]["pair_whitelist"]
     found = {pair: load(pair) for pair in pairs}
+    # Hours before the youngest coin's first are never studied: the evaluation starts where every coin has candles.
+    firsts = [coin.index[0] for coin in (_closes(pair, OKX_DATA, CandleType.SPOT) for pair in pairs) if len(coin)]
+    since = max(firsts, default=None)
+    if since is not None:
+        print(f"Counted from {since:%Y-%m-%d %H:%M} UTC, the first hour that every coin has.")
     complete = True
     for pair, basis in found.items():
-        months = lacking(pair)
+        months = lacking(pair, since=since)
         complete = complete and months.empty
         if basis.empty:
             print(f"  {pair}: no swap candles. Put OKX's {swap(pair)} candlestick files into {RAW}, then import")
@@ -60,7 +66,7 @@ def main() -> int:
             listed = ", ".join(f"{month} ({hours})" for month, hours in months.items())
             print(f"      {int(months.sum())} hours of the coin have no swap candle: {listed}")
     print(f"Fingerprint of the basis: {fingerprint(found)}")
-    print("COMPLETE: every hour of every coin has its swap." if complete else "INCOMPLETE: some hours of the coins have no swap candle.")
+    print("COMPLETE: every hour counted has its swap." if complete else "INCOMPLETE: some hours of the coins have no swap candle.")
     return 0 if complete else 1
 
 
