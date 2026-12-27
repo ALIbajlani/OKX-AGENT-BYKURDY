@@ -4,6 +4,7 @@ import json
 import sqlite3
 import sys
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from okx_agent.analyst import Proposal
@@ -26,16 +27,36 @@ CREATE TABLE IF NOT EXISTS decisions (
     risk_reasons TEXT NOT NULL,  -- why the risk layer refused, if it did
     exit_reason TEXT,            -- the simulated result, filled in when the trade closes
     profit_ratio REAL,
-    profit_usdt REAL
-)
+    profit_usdt REAL,
+    closed TEXT                  -- when the simulated trade closed
+);
+CREATE TABLE IF NOT EXISTS runs (
+    run TEXT PRIMARY KEY,
+    first TEXT NOT NULL,         -- when the run could first trade
+    last TEXT                    -- the last candle, empty while the run is live
+);
 """
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    db.executescript(SCHEMA)
+    if "closed" not in [column[1] for column in db.execute("PRAGMA table_info(decisions)")]:
+        db.execute("ALTER TABLE decisions ADD COLUMN closed TEXT")
+    return db
 
 
 class Journal:
     def __init__(self, run: str, analyst: str, path: Path | None = None) -> None:
         self.run, self.analyst = run, analyst
-        self.db = sqlite3.connect(path or JOURNAL, isolation_level=None, check_same_thread=False)
-        self.db.execute(SCHEMA)
+        self.db = connect(path or JOURNAL)
+
+    def period(self, first: datetime, last: datetime | None = None) -> None:
+        """The first answer stays, so restarting a live run does not move its start."""
+        self.db.execute(
+            "INSERT OR IGNORE INTO runs VALUES (?,?,?)",
+            (self.run, first.isoformat(), last and last.isoformat()),
+        )
 
     def record(self, p: Proposal, verdict: Verdict) -> None:
         """Repeated identical answers are skipped: live trading asks every few seconds."""
@@ -56,12 +77,14 @@ class Journal:
             ),
         )  # fmt: skip
 
-    def close(self, pair: str, exit_reason: str, ratio: float, usdt: float) -> None:
+    def close(
+        self, pair: str, exit_reason: str, ratio: float, usdt: float, closed: datetime
+    ) -> None:
         """Attach the result to the newest approved decision for this pair."""
         self.db.execute(
-            "UPDATE decisions SET exit_reason=?, profit_ratio=?, profit_usdt=? WHERE id="
+            "UPDATE decisions SET exit_reason=?, profit_ratio=?, profit_usdt=?, closed=? WHERE id="
             "(SELECT max(id) FROM decisions WHERE run=? AND pair=? AND approved=1)",
-            (exit_reason, ratio, usdt, self.run, pair),
+            (exit_reason, ratio, usdt, closed.isoformat(), self.run, pair),
         )
 
 

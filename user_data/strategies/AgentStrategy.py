@@ -43,9 +43,14 @@ class AgentStrategy(IStrategy):
         mode = self.dp.runmode if self.dp else RunMode.OTHER
         run = "dry_run" if mode == RunMode.DRY_RUN else f"{mode.value} {datetime.now(UTC):%F %T.%f}"
         self.journal = Journal(run, self.analyst.name)
+        self.live = mode == RunMode.DRY_RUN
+        if self.live:
+            self.journal.period(datetime.now(UTC))
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         pair, actions = metadata["pair"], []
+        if not self.live and len(dataframe) > WINDOW:
+            self.journal.period(dataframe["date"].iloc[WINDOW], dataframe["date"].iloc[-1])
         for end in range(1, len(dataframe) + 1):
             # The analyst is handed only the past, so it cannot look ahead.
             proposal = self.analyst.propose(pair, dataframe.iloc[max(0, end - WINDOW) : end])
@@ -88,4 +93,4 @@ class AgentStrategy(IStrategy):
             return
         result = trade.calculate_profit(order.safe_price)
         reason = trade.exit_reason or order.ft_order_side
-        self.journal.close(pair, reason, result.profit_ratio, result.profit_abs)
+        self.journal.close(pair, reason, result.profit_ratio, result.profit_abs, current_time)
