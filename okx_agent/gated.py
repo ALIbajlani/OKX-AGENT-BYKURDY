@@ -60,6 +60,9 @@ class GatedStrategy(IStrategy):
         self.team = [make() for make in self.analysts]
         self.proposals = {analyst.name: {} for analyst in self.team}
         self.complete, self.market = {}, {}
+        # For the look back at purchases the engine never asked about: the hour that is running,
+        # the pairs held when it began, and what the gate was asked in it.
+        self.hour, self.held, self.asked = None, set(), set()
         mode = self.dp.runmode if self.dp else RunMode.OTHER
         self.live, self.started = mode == RunMode.DRY_RUN, datetime.now(UTC)
         run = "dry_run" if self.live else f"{journal.label or mode.value} {self.started:%F %T.%f}"
@@ -69,7 +72,11 @@ class GatedStrategy(IStrategy):
             self.journal.period(self.started)
 
     def bot_loop_start(self, current_time: datetime, **kwargs) -> None:
-        """Live only: a market that has gone quiet switches buying off until a person resumes it."""
+        try:
+            self._left_out(current_time)
+        except Exception:
+            logger.exception("Purchases that were never put to the gate could not be recorded")
+        # Live only: a market that has gone quiet switches buying off until a person resumes it.
         if not self.live or stopped():
             return
         newest = []
@@ -112,6 +119,47 @@ class GatedStrategy(IStrategy):
         self.market[pair] = market
         return dataframe
 
+    def _left_out(self, current_time: datetime) -> None:
+        """Records the purchases of the hour that has ended which the engine never put to the gate.
+
+        While every seat is taken, Freqtrade drops a signal to buy without asking the strategy, so
+        the journal would be silent about it. Here the risk layer is asked about each such proposal
+        as things stand when the hour is over, and its refusal is recorded. Nothing is decided: no
+        trade is opened by this, and none is kept from opening.
+        """
+        hour = current_time.replace(minute=0, second=0, microsecond=0)
+        if self.hour is not None and hour <= self.hour:
+            return
+        holding = Trade.get_trades_proxy(is_open=True)
+        ended, held, asked = self.hour, self.held, self.asked
+        self.hour, self.held, self.asked = hour, {trade.pair for trade in holding}, set()
+        if ended is None:
+            return
+        candle = ended - timedelta(hours=1)
+        for pair in self.market:
+            # A pair that was held is not bought again, and what the gate was asked is on record.
+            if pair in held or (pair, candle) in asked:
+                continue
+            # The first analyst that proposes a purchase is the one that would have got the trade.
+            proposals = (self.proposals[analyst.name].get((pair, candle)) for analyst in self.team)
+            found = next(((a, p) for a, p in zip(self.team, proposals, strict=True) if p and p.action == "buy"), None)
+            if not found:
+                continue
+            analyst, proposal = found
+            where = f"{pair}: the proposal of {candle:%F %H:%M} to buy was never put to the gate"
+            try:
+                stake = self._stake(pair, candle, holding, self.limits.max_stake)
+                verdict = self._verdict(proposal, stake, ended, holding)
+            except Exception as error:
+                logger.exception("%s, and the risk layer could not be asked about it", where)
+                journal.incident("journal", f"{where}, and the risk layer could not be asked about it: {error!r}")
+                continue
+            if verdict.approved:
+                # No limit stood in the way. A purchase that did not happen is never written as approved.
+                journal.incident("journal", f"{where}, and no limit explains why")
+            else:
+                self.journals[analyst.name].record(proposal, verdict)
+
     def _facts(self, pair: str, candle: datetime, holding: list) -> tuple[float, str, float]:
         """The usual day's range, the state of the market, and USDT held in pairs that move with this one."""
         now = self.market[pair].loc[candle]
@@ -142,37 +190,43 @@ class GatedStrategy(IStrategy):
         gives_up = getattr(opener, "gives_up", None)
         return "gave_up" if gives_up and gives_up(proposal, current_time - trade.open_date_utc, trade.open_rate) else None
 
-    def custom_stake_amount(self, pair, current_time, current_rate, proposed_stake, **kwargs) -> float:
+    def _stake(self, pair: str, candle: datetime, holding: list, proposed: float) -> float:
         """Never less than the smallest stake: a trade with no room is then refused, and recorded, by the gate."""
         try:
-            hour = current_time.replace(minute=0, second=0, microsecond=0)
-            facts = self._facts(pair, hour - timedelta(hours=1), Trade.get_trades_proxy(is_open=True))
-            allowed = room(self.limits, *facts)
+            allowed = room(self.limits, *self._facts(pair, candle, holding))
         except Exception:
             logger.exception("No size could be worked out for %s", pair)
             allowed = 0.0
-        return min(proposed_stake, self.limits.max_stake, max(allowed, self.limits.min_stake))
+        return min(proposed, self.limits.max_stake, max(allowed, self.limits.min_stake))
+
+    def custom_stake_amount(self, pair, current_time, current_rate, proposed_stake, **kwargs) -> float:
+        hour = current_time.replace(minute=0, second=0, microsecond=0)
+        return self._stake(pair, hour - timedelta(hours=1), Trade.get_trades_proxy(is_open=True), proposed_stake)
+
+    def _verdict(self, proposal, stake: float, now: datetime, holding: list):
+        """What the risk layer says to a proposal, given the trades that are open and those that have closed."""
+        closed = [
+            ClosedTrade(t.pair, t.close_date_utc, t.close_profit_abs)
+            for t in Trade.get_trades_proxy(is_open=False)
+        ]
+        reach, condition, linked = self._facts(proposal.pair, proposal.candle, holding)
+        return review(
+            proposal, stake, now, [t.pair for t in holding], closed,
+            exposure=sum(t.stake_amount for t in holding),
+            complete=self.complete[proposal.pair, proposal.candle],
+            halted=bool(self.live and stopped()),
+            reach=reach, condition=condition, linked_exposure=linked,
+            limits=self.limits,
+        )  # fmt: skip
 
     def confirm_trade_entry(self, pair, order_type, amount, rate, time_in_force, current_time,
                             entry_tag, side, **kwargs) -> bool:  # fmt: skip
         # Freqtrade treats an exception here as "yes", so every failure must become "no".
         try:
             hour = current_time.replace(minute=0, second=0, microsecond=0)
+            self.asked.add((pair, hour - timedelta(hours=1)))
             proposal = self.proposals[entry_tag][pair, hour - timedelta(hours=1)]
-            closed = [
-                ClosedTrade(t.pair, t.close_date_utc, t.close_profit_abs)
-                for t in Trade.get_trades_proxy(is_open=False)
-            ]
-            holding = Trade.get_trades_proxy(is_open=True)
-            reach, condition, linked = self._facts(pair, proposal.candle, holding)
-            verdict = review(
-                proposal, amount * rate, current_time, [t.pair for t in holding], closed,
-                exposure=sum(t.stake_amount for t in holding),
-                complete=self.complete[pair, proposal.candle],
-                halted=bool(self.live and stopped()),
-                reach=reach, condition=condition, linked_exposure=linked,
-                limits=self.limits,
-            )  # fmt: skip
+            verdict = self._verdict(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
             self.journals[entry_tag].record(proposal, verdict)
             return side == "long" and verdict.approved
         except Exception as error:

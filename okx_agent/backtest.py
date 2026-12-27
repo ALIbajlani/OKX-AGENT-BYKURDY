@@ -66,7 +66,10 @@ def prepare(options: list[str], instruments: Path = INSTRUMENTS) -> tuple[dict, 
     if not instruments.exists():
         raise FileNotFoundError(f"Open {INSTRUMENTS_URL} in a browser and save it as {instruments}")
     root = safety.DEFAULT_CONFIG.parent
-    defaults = ["--config", str(safety.DEFAULT_CONFIG), "--userdir", str(root), "--fee", COST]
+    # Freqtrade would hand back a saved result while the strategy file and the configuration are the same.
+    # It does not know the gate, the risk limits or the analysts, so after a change to those the saved result
+    # is the old one, and nothing reaches the journal. Every run is therefore a real run.
+    defaults = ["--config", str(safety.DEFAULT_CONFIG), "--userdir", str(root), "--fee", COST, "--cache", "none"]
     args = Arguments(["backtesting", *defaults, *options]).get_parsed_arg()
     config = setup_optimize_configuration(args, RunMode.BACKTEST)
     return config, type("Okx", (OfflineOkx,), {"instruments": instruments})(config)

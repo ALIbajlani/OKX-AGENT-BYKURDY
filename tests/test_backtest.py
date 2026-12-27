@@ -86,3 +86,9 @@ def test_strategy_never_uses_future_candles():
         cut = signals(full[:end])
         columns = [c for c in ("ema20", "ema50", "ema200", "enter_long", "exit_long") if c in cut]
         pd.testing.assert_frame_equal(cut[columns], whole[columns][:end])
+
+
+def test_a_saved_result_is_never_handed_back_in_place_of_a_run(instruments):
+    # Freqtrade's saved results do not know the gate or the risk limits, so they would outlive a change to them.
+    config, _ = backtest.prepare(["--strategy", "EmaCrossDemo"], instruments)
+    assert config["backtest_cache"] == "none"

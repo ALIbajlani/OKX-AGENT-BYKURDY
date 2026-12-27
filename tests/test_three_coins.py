@@ -1,13 +1,14 @@
 """A third coin joins the same two seats and the same limits; it does not bring a seat of its own."""
 
 import json
+import sqlite3
 
 import pandas as pd
 from freqtrade.data.history import get_datahandler
 from freqtrade.enums import CandleType
 from test_new_generation import invented, ran
 
-from okx_agent import safety
+from okx_agent import backtest, journal, safety
 from okx_agent.risk import Limits
 
 
@@ -43,7 +44,14 @@ def within_the_limits(trades):
 
 
 def test_three_coins_that_move_as_one_share_two_seats_and_one_limit_on_money(tmp_path):
-    trades, rows = ran("AgentSlowTrend", *world(tmp_path, lambda pair: invented()))
+    folder, rules = world(tmp_path, lambda pair: invented())
+    options = ["--strategy", "AgentSlowTrend", "--datadir", str(folder), "--export", "none", "--cache", "none"]
+    content = backtest.run(options, rules).all_bt_content["AgentSlowTrend"]
+    trades = content["results"]
+    db = sqlite3.connect(journal.JOURNAL)
+    db.row_factory = sqlite3.Row
+    rows = db.execute("SELECT * FROM decisions ORDER BY id").fetchall()
+    db.close()
     first, second, third = Limits.pairs
     # All three rise in the same hours. The first two in the list take the seats, and the third never trades.
     assert set(trades["pair"]) == {first, second} and len(trades) == len([row for row in rows if row["approved"]]) > 0
@@ -52,9 +60,16 @@ def test_three_coins_that_move_as_one_share_two_seats_and_one_limit_on_money(tmp
     for moment in sorted(set(trades["open_date"])):
         held = trades[(trades["open_date"] <= moment) & (trades["close_date"] > moment)]
         assert held["stake_amount"].sum() <= Limits.max_linked_exposure + 1e-6
-    # Known and not hidden: the simulator turns the third coin away before the gate is asked, so the
-    # journal holds no line for it. Its count is in the simulator's own "rejected entry signals".
-    assert not [row for row in rows if row["pair"] == third]
+    # The simulator turns the third coin away before the gate is asked. The journal still has a line for
+    # each time: as many as the simulator counted, every one refused in the risk layer's own words.
+    left_out = [row for row in rows if row["pair"] == third]
+    assert len(left_out) == content["rejected_signals"] > 0 and not [row for row in rows if not row["approved"] and row["pair"] != third]
+    for row in left_out:
+        assert not row["approved"] and "too many open trades" in row["risk_reasons"].split("; ") and row["action"] == "buy"
+        hour = pd.Timestamp(row["candle"]) + pd.Timedelta(hours=1)
+        held = trades[(trades["open_date"] <= hour) & (trades["close_date"] > hour)]
+        assert set(held["pair"]) == {first, second}
+    assert len({(row["pair"], row["candle"]) for row in rows}) == len(rows)
 
 
 def test_the_third_coin_trades_when_a_seat_is_free(tmp_path):
