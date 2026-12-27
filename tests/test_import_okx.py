@@ -53,7 +53,12 @@ def test_the_same_file_twice_is_harmless(tmp_path):
     ("text", "message"),
     [
         (HEADER + minute(0) + minute(0, 500.0) + minute(1), "disagree"),
-        (HEADER + minute(0).replace("101.0", "50.0") + minute(1), "impossible"),
+        (HEADER + minute(0).replace("101.0", "50.0") + minute(1), "a high below .* at 2026-01-01 00:00 UTC .1 candles"),
+        (HEADER + minute(0) + minute(1).replace("100.5", ""), "not a number at 2026-01-01 00:01"),
+        (HEADER + minute(0) + minute(1).replace("100.5", "abc"), "not a number"),
+        (HEADER + minute(0, 0.0).replace("-1.0", "0.0") + minute(1), "zero or less"),
+        (HEADER + minute(0, volume=-2.0) + minute(1), "negative volume"),
+        (HEADER + minute(0) + minute(600_000), "in the future at 2027-02"),
         (HEADER + minute(0).replace("00000,1\n", "00,1\n"), "milliseconds"),
         ("instrument_name,open,high,low,vol,open_time\nBTC-USDT,1,1,1,1,1\n", "no column"),
     ],

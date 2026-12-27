@@ -64,6 +64,9 @@ const whole = format({ maximumFractionDigits: 0 });
 const plain = format({ maximumFractionDigits: 2 });
 const signed = format({ minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
 const percent = format({ style: 'percent', maximumFractionDigits: 0 });
+const share2 = format({ style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const price2 = format({ minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const move = format({ style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' });
 const signedPercent = format({ style: 'percent', maximumFractionDigits: 0, signDisplay: 'exceptZero' });
 const date = (options) => { const f = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options }); return (x) => f.format(x); };
 const day = date({ day: 'numeric', month: 'long' });
@@ -538,6 +541,34 @@ function limitsPane(t) {
     h('p', { class: 'muted', style: 'margin-block-start:12px' }, T(`قد يمنع الاقتراح الواحد أكثر من حد. ووقف الخسارة عند ${percent(l.stop_loss)} أغلق ${trades(stopped)}.`, `One proposal can be stopped by several limits. The stop loss at ${percent(l.stop_loss)} closed ${trades(stopped)}.`)));
 }
 
+const VOLUMES = { thin: T('ضعيف', 'thin'), usual: T('معتاد', 'usual'), heavy: T('كثيف', 'heavy'), unknown: T('غير معروف بعد', 'not known yet') };
+
+/** What OKX Intelligence computed from the candles and the trade files, at the newest candle on this computer. */
+function marketPane() {
+  const market = data.market;
+  if (!market) return null;
+  const days = Math.floor(market.behind_hours / 24), taken = Date.parse(market.taken);
+  const change = (x) => x === null || x === undefined ? h('td', { class: 'num' }, '—') : h('td', { class: `num ${x < 0 ? 'loss' : x > 0 ? 'win' : ''}` }, h('bdi', { dir: 'ltr' }, move(x)));
+  const heads = [[T('العملة', 'Coin')], [T('السعر USDT', 'Price USDT'), 'num'], [T('في 24 ساعة', 'In 24 hours'), 'num'], [T('في 7 أيام', 'In 7 days'), 'num'],
+    [T('الاتجاه', 'Trend')], [T('التقلب', 'Swings')], [T('حجم التداول', 'Volume')], [T('نصيب المشترين', 'Buyers\' share'), 'num']];
+  return h('section', {}, h('h2', {}, T('السوق: كيف كان عند آخر شمعة؟', 'The market: how was it at the newest candle?')),
+    h('p', {}, T(`هذه الأرقام محسوبة من ملفات OKX على جهازك، حتى ${moment(taken)} بتوقيت UTC. لا شيء منها نصيحة.`,
+      `These numbers are computed from the OKX files on this computer, up to ${moment(taken)} UTC. None of them is advice.`)),
+    market.behind_hours > 3 ? h('p', { class: 'row loss' }, icon('wait'), T(`صورة من الماضي: عمرها ${days > 1 ? `${whole(days)} يوماً` : hoursText(market.behind_hours)}. لا تصلح لقرار الآن، وتتحدث حين تُنزَّل شموع أحدث أو يتوفر اتصال مباشر بـOKX.`,
+      `A picture of the past: it is ${days > 1 ? `${whole(days)} days` : hoursText(market.behind_hours)} old. It is no ground for a decision now, and is renewed when newer candles are downloaded or OKX can be reached.`)) : null,
+    h('div', { class: 'wide', tabindex: 0, role: 'region', 'aria-label': T('صورة السوق', 'Market picture') },
+      h('table', {}, h('caption', { class: 'only-read' }, T('صورة السوق', 'Market picture')),
+        h('thead', {}, h('tr', {}, heads.map(([text, look]) => h('th', { scope: 'col', class: look }, text)))),
+        h('tbody', {}, Object.values(market.pairs).map((p) => p.price === null || p.price === undefined
+          ? h('tr', {}, h('th', { scope: 'row' }, h('bdi', {}, p.pair)), h('td', { colspan: 7 }, T('لا بيانات صالحة لهذه العملة.', 'No usable data for this coin.')))
+          : h('tr', {}, h('th', { scope: 'row' }, h('bdi', {}, p.pair)), h('td', { class: 'num' }, price2(p.price)), change(p.change['24h']), change(p.change['7d']),
+            h('td', {}, CONDITIONS[p.trend.label] ?? p.trend.label), h('td', {}, CONDITIONS[p.volatility.label] ?? p.volatility.label),
+            h('td', {}, VOLUMES[p.volume.label] ?? p.volume.label, p.volume.against_usual ? h('span', { class: 'muted' }, T(` (${plain(p.volume.against_usual)} من يوم معتاد)`, ` (${plain(p.volume.against_usual)} of a usual day)`)) : null),
+            h('td', { class: 'num' }, p.flow ? percent(p.flow.bought_share_24h) : '—')))))),
+    h('p', { class: 'muted' }, T('نصيب المشترين: نسبة حجم الصفقات التي بادر فيها المشتري خلال 24 ساعة، من ملفات Trades. فوق النصف يعني أن المستعجلين كانوا مشترين أكثر. تظهر شرطة حيث لا ملفات صفقات لذلك اليوم.',
+      'Buyers\' share: the part of 24 hours of volume where the buyer was the one in a hurry, from the Trades files. Above one half, the hurried were mostly buyers. A dash means no trade files cover that day.')));
+}
+
 function experimentsPane() {
   const all = data.experiments, newest = all.at(-1);
   const title = h('h2', {}, T('التجارب: ما الذي جُرّب وكيف انتهى؟', 'Experiments: what was tried and how did it end?'));
@@ -568,13 +599,24 @@ function experimentsPane() {
             money(e.train.profit), h('td', { class: 'num' }, whole(e.train.trades)), money(e.test.profit), h('td', { class: 'num' }, whole(e.test.trades)),
             h('td', {}, h('span', { class: `row ${look}` }, icon(name), words)));
         })))),
-    h('h3', {}, T(`التجربة ${whole(newest.id)}: هل النتيجة أبعد من الصدفة؟`, `Experiment ${whole(newest.id)}: is the result beyond chance?`)),
+    h('h3', {}, T(`التجربة ${whole(newest.id)}: ما مدى متانة النتيجة؟`, `Experiment ${whole(newest.id)}: how solid is the result?`)),
     h('ul', { class: 'ranges' }, [[T('فترة الدراسة', 'Studied period'), newest.train], [T('الفترة المقفلة', 'Kept-aside period'), newest.test]].map(([name, part]) => {
       const edges = part.interval;
-      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), T(`: ${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `: only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)));
+      const rate = (x) => h('bdi', { dir: 'ltr' }, share2(x)), side = data.cost / 2; // data.cost is for both sides
+      const usdt = (x) => [h('bdi', { dir: 'ltr' }, signed(x)), '\u00a0USDT'];
+      const line = (...parts) => h('span', { class: 'line' }, parts);
+      // What the same trades would have needed, and what is left without the few best ones.
+      const edge = part.breakeven, paid = `${plain(part.costs ?? 0)}\u00a0USDT`;
+      const cost = edge === null || edge === undefined ? null
+        : edge <= 0 ? line(T(`دفعت ${paid} تكاليف، وتخسر حتى لو كانت التكلفة صفراً.`, `It paid ${paid} in costs, and loses even at no cost.`))
+          : line(T(`دفعت ${paid} تكاليف. تصبح النتيجة صفراً عند تكلفة `, `It paid ${paid} in costs. The result is zero at a cost of `), rate(edge), T(' للجهة، وافتراضنا ', ' a side; we assume '), rate(side), '.',
+            edge < side ? T(' أي أنها تخسر بالتكلفة المفترضة.', ' So it loses at the assumed cost.') : edge < 2 * side ? T(' لو تضاعفت التكلفة لخسرت.', ' At twice the assumed cost it loses.') : null);
+      const best = part.without_best === null || part.without_best === undefined ? null : line(T('دون أفضل 3 صفقات: ', 'Without its 3 best trades: '), usdt(part.without_best), '.');
+      if (!edges) return h('li', {}, icon('wait'), h('span', {}, h('b', {}, name), line(T(`${trades(part.trades)} فقط. أقل من 30 صفقة لا تكفي لحساب مجال.`, `Only ${trades(part.trades)}. Fewer than 30 are too few to give a range.`)), cost));
       const beyond = edges[0] > 0 || edges[1] < 0;
-      return h('li', {}, icon(beyond ? (edges[0] > 0 ? 'yes' : 'no') : 'wait'), h('span', {}, h('b', {}, name), T(': متوسط الصفقة بين ', ': an average trade lies between '), h('bdi', { dir: 'ltr' }, signed(edges[0])), T(' و', ' and '), h('bdi', { dir: 'ltr' }, signed(edges[1])), ' USDT. ',
-        beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')));
+      return h('li', {}, icon(beyond ? (edges[0] > 0 ? 'yes' : 'no') : 'wait'), h('span', {}, h('b', {}, name),
+        line(T('متوسط الصفقة بين ', 'An average trade lies between '), h('bdi', { dir: 'ltr' }, signed(edges[0])), T(' و', ' and '), usdt(edges[1]), '. ',
+          beyond ? (edges[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : T('المجال كله تحت الصفر.', 'The whole range is below zero.')) : T('المجال يشمل الصفر، فالنتيجة قد تكون صدفة.', 'The range includes zero, so the result may be chance.')), cost, best));
     })),
     h('p', { class: 'muted' }, T('المجال يحوي متوسط الصفقة 95 مرة من 100 لو أُعيد سحب الصفقات نفسها. الصفقات ليست مستقلة تماماً، فالمجال الحقيقي أوسع. ', 'The range holds the average trade 95 times in 100 if the same trades are drawn again. Trades are not fully independent, so the true range is wider. '),
       newest.data ? T('بصمة الأسعار المستخدمة: ', 'Fingerprint of the prices used: ') : null, newest.data ? h('bdi', { dir: 'ltr' }, newest.data) : null,
@@ -646,7 +688,7 @@ async function load(kind) {
   const known = t.closed.findLast((d) => d.time + controls.hours * HOUR <= data.end);
   selected = known ?? t.closed.at(-1) ?? data.decisions.at(-1);
   $('main').replaceChildren(answerPane(t), ...flowPanes(t), totalPane(t), ...pricePanes(t), listPane(),
-    h('section', { class: 'detail', id: 'detail', tabindex: -1, 'aria-label': T('القرار المختار', 'The chosen decision') }), experimentsPane(), limitsPane(t), statusPane());
+    h('section', { class: 'detail', id: 'detail', tabindex: -1, 'aria-label': T('القرار المختار', 'The chosen decision') }), ...[marketPane()].filter(Boolean), experimentsPane(), limitsPane(t), statusPane());
   $('main').setAttribute('aria-busy', 'false');
   select(selected);
 }

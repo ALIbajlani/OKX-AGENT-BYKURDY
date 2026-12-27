@@ -92,6 +92,8 @@ def test_state_shows_the_switch_incidents_experiments_and_local_limits(filled):
     quiet = page.get("/api/state").json()
     assert quiet["halted"] == "" and quiet["incidents"] == {"count": 0, "recent": []}
     assert quiet["experiments"] == [] and quiet["limits"]["max_exposure"] == 100
+    # Only BTC has candles here, so there is no picture of the whole market to show.
+    assert quiet["market"] is None
 
     risk.stop("a test")
     for number in range(4):
@@ -137,3 +139,15 @@ def test_a_live_run_keeps_its_first_start(tmp_path):
     assert journal.connect(path).execute("SELECT first, last FROM runs").fetchall() == [
         (start.isoformat(), None)
     ]
+
+
+def test_state_carries_the_market_at_the_newest_candle_and_how_old_that_is(page, tmp_path):
+    candles = invented_candles()
+    for pair in ("BTC/USDT", "ETH/USDT"):
+        get_datahandler(tmp_path, "feather").ohlcv_store(pair, "1h", candles, CandleType.SPOT)
+    market = page.get("/api/state").json()["market"]
+    newest = candles["date"].iloc[-1]
+    assert market["taken"] == (newest + timedelta(hours=1)).isoformat() and market["behind_hours"] > 24
+    assert set(market["pairs"]) == {"BTC/USDT", "ETH/USDT"} and market["usable"]
+    btc = market["pairs"]["BTC/USDT"]
+    assert btc["age_hours"] == 0 and btc["price"] == round(float(candles["close"].iloc[-1]), 6) and btc["flow"] is None

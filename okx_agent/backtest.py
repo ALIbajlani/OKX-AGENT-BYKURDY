@@ -40,7 +40,8 @@ class OfflineOkx(Okx):
         self._last_markets_refresh = dt_ts()
 
 
-def run(options: list[str], instruments: Path = INSTRUMENTS) -> Backtesting:
+def prepare(options: list[str], instruments: Path = INSTRUMENTS) -> tuple[dict, Okx]:
+    """Freqtrade's settings for a backtest, and an OKX that never goes online."""
     found = safety.violations(safety.effective_config())
     if found:
         raise ValueError("; ".join(found))
@@ -50,8 +51,11 @@ def run(options: list[str], instruments: Path = INSTRUMENTS) -> Backtesting:
     defaults = ["--config", str(safety.DEFAULT_CONFIG), "--userdir", str(root), "--fee", COST]
     args = Arguments(["backtesting", *defaults, *options]).get_parsed_arg()
     config = setup_optimize_configuration(args, RunMode.BACKTEST)
-    exchange = type("Okx", (OfflineOkx,), {"instruments": instruments})(config)
-    backtesting = Backtesting(config, exchange)
+    return config, type("Okx", (OfflineOkx,), {"instruments": instruments})(config)
+
+
+def run(options: list[str], instruments: Path = INSTRUMENTS) -> Backtesting:
+    backtesting = Backtesting(*prepare(options, instruments))
     backtesting.start()
     return backtesting
 

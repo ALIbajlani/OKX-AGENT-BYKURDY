@@ -16,9 +16,9 @@ from fastapi.staticfiles import StaticFiles
 from pandas import DataFrame, Timestamp
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from okx_agent import journal, memory, replay, risk, safety
+from okx_agent import intelligence, journal, memory, replay, risk, safety
 from okx_agent.backtest import COST
-from okx_agent.market_data import OKX_DATA, LocalOkxCandles
+from okx_agent.market_data import HOUR, OKX_DATA, LocalOkxCandles
 from okx_agent.risk import Limits, load_limits
 
 
@@ -78,6 +78,16 @@ def _candles(pair: str) -> DataFrame | None:
     return _read_candles(pair, OKX_DATA, file.stat().st_mtime) if file.exists() else None
 
 
+def _market(pairs: list[str]) -> dict | None:
+    """The market at the newest candle every pair has, and how far behind the clock that is."""
+    frames = [_candles(pair) for pair in pairs]
+    if any(frame is None for frame in frames):
+        return None
+    newest = min(frame["date"].iloc[-1] for frame in frames) + HOUR
+    behind = int((Timestamp.now("UTC") - newest) / HOUR)
+    return intelligence.snapshot(newest, OKX_DATA, pairs) | {"behind_hours": behind}
+
+
 def _decision(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -109,6 +119,7 @@ def state(kind: str = "backtest") -> dict:
     answer = {
         "available": {name: bool(found) for name, found in newest.items()},
         "kind": kind,
+        "market": _market(limits.pairs),
         "limits": {
             "pairs": limits.pairs,
             "min_confidence": limits.min_confidence,

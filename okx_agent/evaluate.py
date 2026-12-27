@@ -22,7 +22,9 @@ TEST_SHARE = 0.3  # the last part of the data, never used to choose or tune anyt
 MIN_TRADES = 30  # fewer trades than this on the test period decide nothing
 MIN_TRAIN, MIN_TEST = Timedelta(days=30), Timedelta(days=14)
 REDRAWS, SURE = 2000, 0.95  # for the range of an average trade
+BEST = 3  # a gain that rests on this many trades is not a rule
 PACKAGE = Path(__file__).parent
+COST = float(backtest.COST)
 HOUR = Timedelta(hours=1)
 
 
@@ -87,6 +89,12 @@ def measure(
         entry["trades"] += 1
         entry["profit"] = round(entry["profit"] + trade.profit_abs, 4)
     running = trades.sort_values("close_date")["profit_abs"].cumsum() if len(trades) else None
+    costs = turnover = 0.0
+    if len(trades):
+        bought, sold = trades["amount"] * trades["open_rate"], trades["amount"] * trades["close_rate"]
+        costs = float((bought * trades["fee_open"] + sold * trades["fee_close"]).sum())
+        turnover = float((bought + sold).sum())
+    enough = len(trades) >= MIN_TRADES
     return {
         "first": first.isoformat(),
         "last": last.isoformat(),
@@ -94,6 +102,10 @@ def measure(
         "wins": int((trades["profit_abs"] > 0).sum()) if len(trades) else 0,
         "profit": round(float(trades["profit_abs"].sum()), 4) if len(trades) else 0.0,
         "interval": interval(trades["profit_abs"]),
+        "costs": round(costs, 4),
+        # The cost a side at which these same trades end at nothing. Below zero: they lose even for free.
+        "breakeven": round((float(trades["profit_abs"].sum()) + costs) / turnover, 6) if turnover else None,
+        "without_best": round(float(trades["profit_abs"].sort_values().iloc[:-BEST].sum()), 4) if enough else None,
         "drawdown": round(float((running.cummax().clip(lower=0) - running).max()), 4) if len(trades) else 0.0,
         "hold": round(sum(stake * (f["close"].iloc[-1] / f["open"].iloc[0] - 1) for f in inside.values()), 4),
         "market": {name: round(count / hours, 4) for name, count in market.items()},
@@ -193,6 +205,18 @@ def report(found: dict, before: dict | None = None) -> str:
             if edges
             else f"          too few trades to give a range for an average trade (under {MIN_TRADES})"
         )
+        if part.get("breakeven") is not None:
+            edge = part["breakeven"]
+            lines.append(
+                f"          costs paid {part['costs']:.2f} USDT; the result is zero at {edge:.2%} a side"
+                + (
+                    " (it loses before any cost)" if edge <= 0
+                    else f" (assumed {COST:.2%}); at twice the assumed cost it loses" if COST < edge < 2 * COST
+                    else f" (assumed {COST:.2%})"
+                )
+            )  # fmt: skip
+        if part.get("without_best") is not None:
+            lines.append(f"          without its {BEST} best trades: {part['without_best']:+.2f} USDT")
         for condition, result in sorted(part["by_condition"].items()):
             share = part["market"].get(condition, 0)
             lines.append(

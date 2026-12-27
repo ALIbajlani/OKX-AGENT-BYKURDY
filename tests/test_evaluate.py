@@ -57,8 +57,10 @@ def test_results_are_measured_beside_the_market():
             "open_date": [dates[600], dates[700], dates[800]],
             "close_date": [dates[610], dates[710], dates[810]],
             "profit_abs": [4.0, -6.0, 1.0],
+            "amount": 0.5, "open_rate": 100.0, "close_rate": [108.3, 88.3, 102.3],
+            "fee_open": 0.0015, "fee_close": 0.0015,
         }
-    )
+    )  # fmt: skip
     found = evaluate.measure(trades, candles, dates[500], dates[900], stake=50)
     assert (found["trades"], found["wins"], found["profit"], found["drawdown"]) == (3, 2, -1.0, 6.0)
     window = candles["BTC/USDT"].iloc[500:901]
@@ -67,6 +69,12 @@ def test_results_are_measured_beside_the_market():
     assert sum(part["trades"] for part in found["by_condition"].values()) == 3
     assert set(found["by_condition"]) <= set(found["market"])
     assert found["interval"] is None  # three trades say nothing about an average
+    # Each trade paid 0.15% of what it bought and of what it sold.
+    paid = 0.5 * 0.0015 * (100 + 108.3 + 100 + 88.3 + 100 + 102.3)
+    assert found["costs"] == pytest.approx(paid, abs=1e-4)
+    # Before costs the three trades lost 1 - 0.449 USDT, so no cost at all would have made them gain.
+    assert found["breakeven"] == pytest.approx((-1.0 + paid) / (0.5 * 598.9), abs=1e-6) and found["breakeven"] < 0
+    assert found["without_best"] is None  # too few trades to speak of its best ones
     empty = evaluate.measure(trades.iloc[:0], candles, dates[500], dates[900], stake=50)
     assert (empty["trades"], empty["profit"], empty["drawdown"], empty["by_condition"]) == (0, 0.0, 0.0, {})
     assert empty["interval"] is None
@@ -84,6 +92,43 @@ def test_the_range_of_an_average_trade_is_only_given_for_enough_trades():
     assert evaluate.interval(clear) == evaluate.interval(clear)  # the same trades, the same answer
     assert evaluate.interval(clear.iloc[: evaluate.MIN_TRADES - 1]) is None
     assert evaluate.interval(pd.Series([2.0] * 40)) == [2.0, 2.0]
+
+
+def many(profits):
+    dates = pd.date_range("2026-01-20", periods=len(profits), freq="5h", tz="UTC")
+    return pd.DataFrame(
+        {
+            "pair": "BTC/USDT", "open_date": dates, "close_date": dates + pd.Timedelta(hours=3),
+            "profit_abs": profits, "amount": 1.0, "open_rate": 50.0,
+            "close_rate": [50 + p + 0.15 for p in profits], "fee_open": 0.0015, "fee_close": 0.0015,
+        }
+    )  # fmt: skip
+
+
+def test_costs_and_the_best_trades_show_how_thin_a_gain_is():
+    candles = {"BTC/USDT": invented_candles()}
+    dates = candles["BTC/USDT"]["date"]
+    # Forty trades of 50 USDT: three large gains and many small losses.
+    found = evaluate.measure(many([9.0, 8.0, 7.0] + [-0.5] * 37), candles, dates[400], dates.iloc[-1], stake=50)
+    assert found["profit"] == 5.5 and found["without_best"] == pytest.approx(5.5 - 24.0)
+    turnover = 40 * 50.0 + sum(50 + p + 0.15 for p in [9.0, 8.0, 7.0] + [-0.5] * 37)
+    assert found["costs"] == pytest.approx(0.0015 * turnover, abs=1e-3)
+    assert found["breakeven"] == pytest.approx((5.5 + 0.0015 * turnover) / turnover, abs=1e-6)
+    # At that cost a side the same trades end at nothing; at twice the assumed cost they lose.
+    assert 5.5 + found["costs"] - found["breakeven"] * turnover == pytest.approx(0, abs=1e-3)
+    assert 0.0015 < found["breakeven"] < 0.003
+    told = evaluate.report(
+        {"id": 1, "strategy": "S", "version": "v", "data": "d", "change": "c", "test_uses": 0, "parent": None,
+         "train": found, "test": found, "verdict": "may_be_chance"}
+    )  # fmt: skip
+    assert "without its 3 best trades: -18.50 USDT" in told
+    assert f"costs paid {found['costs']:.2f} USDT; the result is zero at {found['breakeven']:.2%} a side" in told
+    assert "at twice the assumed cost it loses" in told
+    steady = evaluate.measure(many([1.0] * 40), candles, dates[400], dates.iloc[-1], stake=50)
+    assert steady["without_best"] == 37.0 and steady["breakeven"] > 0.01
+    lines = evaluate.report({"id": 2, "strategy": "S", "version": "v", "data": "d", "change": "c", "test_uses": 0,
+                             "parent": None, "train": steady, "test": steady, "verdict": "candidate"})  # fmt: skip
+    assert "at twice the assumed cost it loses" not in lines and "without its 3 best trades: +37.00" in lines
 
 
 def test_prices_have_a_fingerprint_that_any_changed_number_changes():
@@ -152,7 +197,7 @@ def full(profit=1.0, trades=40, interval=(-0.2, 0.4)):
     return {
         "first": "2026-01-01T00:00:00+00:00", "last": "2026-02-01T00:00:00+00:00", "trades": trades, "wins": 9,
         "profit": profit, "drawdown": 2.0, "hold": 3.0, "market": {}, "by_condition": {},
-        "interval": interval and list(interval),
+        "interval": interval and list(interval), "costs": 6.0, "breakeven": 0.0019, "without_best": -3.0,
     }  # fmt: skip
 
 

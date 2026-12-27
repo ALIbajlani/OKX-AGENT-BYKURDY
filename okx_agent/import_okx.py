@@ -9,6 +9,7 @@ import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from freqtrade.data.history import get_datahandler
 from freqtrade.enums import CandleType
@@ -64,6 +65,8 @@ def _normalise(name: str, raw: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"{name}: no column for {missing}. The file has {list(raw.columns)}")
     frame = pd.DataFrame({ours: raw[column] for ours, column in found.items() if column})
+    numbers = [*PRICES, "volume"]
+    frame[numbers] = frame[numbers].apply(pd.to_numeric, errors="coerce")  # text becomes "not a number"
     if "confirm" in frame:
         frame = frame[frame["confirm"] == 1].drop(columns="confirm")
     if not frame["time"].between(1e12, 1e13).all():
@@ -76,9 +79,19 @@ def _hourly(instrument: str, frame: pd.DataFrame) -> pd.DataFrame:
     frame = frame.drop(columns="instrument").drop_duplicates().sort_values("date")
     if frame["date"].duplicated().any():
         raise ValueError(f"{instrument}: files disagree about the same candle")
-    bad = (frame["high"] < frame[PRICES].max(axis=1)) | (frame["low"] > frame[PRICES].min(axis=1))
-    if bad.any() or (frame[PRICES] <= 0).any(axis=None) or (frame["volume"] < 0).any():
-        raise ValueError(f"{instrument}: impossible prices or volumes")
+    faults = {
+        # First, because every comparison with a missing number is false and would let it through.
+        "a value that is not a number": ~np.isfinite(frame[[*PRICES, "volume"]]).all(axis=1),
+        "a price of zero or less": (frame[PRICES] <= 0).any(axis=1),
+        "a negative volume": frame["volume"] < 0,
+        "a high below or a low above the other prices": (frame["high"] < frame[PRICES].max(axis=1))
+        | (frame["low"] > frame[PRICES].min(axis=1)),
+        "a time in the future": frame["date"] > pd.Timestamp.now("UTC"),
+    }
+    for fault, rows in faults.items():
+        if rows.any():
+            first = frame.loc[rows, "date"].iloc[0]
+            raise ValueError(f"{instrument}: {fault} at {first:%Y-%m-%d %H:%M} UTC ({int(rows.sum())} candles)")
 
     step = frame["date"].diff().min()
     if pd.isna(step) or step > HOUR or HOUR % step:
