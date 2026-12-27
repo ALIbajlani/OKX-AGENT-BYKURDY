@@ -8,6 +8,7 @@ A result here says how a strategy behaved on past prices. It never says the stra
 
 import argparse
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -32,10 +33,19 @@ HOUR = Timedelta(hours=1)
 
 
 def version(strategy_file: Path) -> str:
-    """Changes whenever the strategy, the analyst, the risk rules or the local limits change."""
-    parts = [strategy_file, PACKAGE / "analyst.py", PACKAGE / "risk.py"]
+    """Changes whenever the strategy, one it builds on, the analyst, the risk rules or the local limits change."""
+    parts = [*_sources(strategy_file), PACKAGE / "analyst.py", PACKAGE / "risk.py"]
     text = b"".join(path.read_bytes() for path in parts) + repr(load_limits()).encode()
     return hashlib.sha256(text).hexdigest()[:12]
+
+
+def _sources(strategy_file: Path) -> list[Path]:
+    """The strategy file, then every strategy file beside it that it imports, directly or not."""
+    found, text = [strategy_file], strategy_file.read_text(encoding="utf-8")
+    for other in sorted(strategy_file.parent.glob("*.py")):
+        if other != strategy_file and re.search(rf"^\s*(from|import)\s+{other.stem}\b", text, re.MULTILINE):
+            found += [path for path in _sources(other) if path not in found]
+    return found
 
 
 def fingerprint(candles: dict[str, DataFrame]) -> str:
