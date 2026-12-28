@@ -48,7 +48,7 @@ def test_a_local_file_can_make_limits_stricter():
         {"max_open_trades": 1.5}, {"max_exposure": 101}, {"stop_loss": 0.06}, {"stop_loss": 0},
         {"max_daily_loss": 11}, {"max_drawdown": 51}, {"cooldown_hours": 11}, {"max_stake": -1},
         {"max_stake": "10"}, {"max_stake": True}, {"max_stake": float("nan")}, {"max_age": 99},
-        {"max_silence": 99}, {"pairs": ["XRP/USDT"]}, {"pairs": []}, {"pairs": "BTC/USDT"},
+        {"max_silence": 99}, {"pairs": ["ADA/USDT"]}, {"pairs": []}, {"pairs": "BTC/USDT"},
     ],
 )  # fmt: skip
 def test_a_local_file_cannot_loosen_or_break_a_limit(looser):

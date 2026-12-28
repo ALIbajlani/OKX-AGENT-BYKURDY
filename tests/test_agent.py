@@ -50,7 +50,7 @@ def test_a_normal_purchase_is_approved():
     ("case", "reason"),
     [
         ({"proposal": replace(BUY, action="hold")}, "not a buy proposal"),
-        ({"proposal": replace(BUY, pair="XRP/USDT")}, "pair not allowed"),
+        ({"proposal": replace(BUY, pair="ADA/USDT")}, "pair not allowed"),
         ({"proposal": replace(BUY, confidence=0.6)}, "confidence too low"),
         ({"proposal": replace(BUY, confidence=float("nan"))}, "confidence too low"),
         ({"proposal": replace(BUY, confidence=99)}, "confidence too low"),

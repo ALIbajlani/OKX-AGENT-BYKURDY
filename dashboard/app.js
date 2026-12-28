@@ -289,15 +289,16 @@ function chart({ title, height, times: [from, to], values: [low, high], side = 0
 
 /** The middle of every month, or of every second one when there is no room. */
 const months = (from, to) => (room) => {
-  const found = [];
+  // A run longer than a year meets every month twice: there the mark says the year too.
+  const found = [], long = to - from > 330 * 24 * HOUR;
   const start = new Date(from);
   for (let m = 0; ; m += 1) {
     const middle = Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + m, 15);
     if (middle > to) break;
-    if (middle > from) found.push([middle, month(middle)]);
+    if (middle > from) found.push([middle, (long ? season : month)(middle)]);
   }
   if (!found.length) return [[from + (to - from) / 2, day(from + (to - from) / 2)]];
-  const every = Math.ceil((found.length * 80) / room);
+  const every = Math.ceil((found.length * (long ? 118 : 80)) / room);
   return found.filter((_, i) => i % every === 0);
 };
 const nearest = (list, time) => {
@@ -353,7 +354,7 @@ function answerPane(t) {
 function flowPanes(t) {
   const all = data.decisions.length || 1, passed = (100 * t.bought.length) / all, won = (100 * t.wins) / all;
   const edge = (size) => [50 - size / 2, 50 + size / 2];
-  const [a, b] = edge(passed), full = '#16352b';
+  const [a, b] = edge(passed), full = 'var(--flow-full)';
   const band = (...shapes) => s('svg', { class: 'band', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, shapes);
   const area = (points, fill) => s('polygon', { points, fill });
   const hours = Math.max(0, ...Object.values(data.prices).map((p) => p.hours));
@@ -363,7 +364,7 @@ function flowPanes(t) {
     h('h2', { class: 'row' }, icon(name), title), shape, h('strong', {}, value), h('p', { class: 'muted' }, text));
   return [
     step('candles', T('الأسعار', 'Prices'),
-      band(Array.from({ length: 24 }, (_, i) => s('rect', { x: i * 4.17 + 0.8, width: 2.4, y: 22 + 18 * Math.sin(i * 1.7), height: 56, fill: '#7d9a8a' }))),
+      band(Array.from({ length: 24 }, (_, i) => s('rect', { x: i * 4.17 + 0.8, width: 2.4, y: 22 + 18 * Math.sin(i * 1.7), height: 56, fill: 'var(--flow-bar)' }))),
       hours ? T(`${hoursText(hours)} لكل عملة`, `${hoursText(hours)} per coin`) : T('لا أسعار لهذه الفترة', 'No prices for this period'),
       T(`أسعار ${named} الحقيقية من OKX، محفوظة على جهازك.`, `Real ${named} prices from OKX, kept on your computer.`)),
     step('eye', T('المحلل يقترح', 'Analyst'), band(area('0,0 100,0 100,100 0,100', full)),
@@ -372,7 +373,7 @@ function flowPanes(t) {
         ? T('قواعد ثابتة تفحص شروطها كل ساعة، ومعها نموذج ذكاء اصطناعي مستشاراً: يعترض على الشراء فقط.', 'Fixed rules check their conditions every hour, and an AI model advises them: it can only object to a purchase.')
         : T('يفحص شروطه كل ساعة. هو قواعد ثابتة، وليس ذكاءً اصطناعياً.', 'Checks its conditions every hour. It is fixed rules, not an AI model.')),
     step('gate', T('المخاطر تقرر', 'Risk layer'),
-      band(area(`0,0 100,${a} 100,${b} 0,100`, full), area(`0,0 100,0 100,${a}`, '#a9c6a8'), area(`0,100 100,100 100,${b}`, '#a9c6a8')),
+      band(area(`0,0 100,${a} 100,${b} 0,100`, full), area(`0,0 100,0 100,${a}`, 'var(--flow-off)'), area(`0,100 100,100 100,${b}`, 'var(--flow-off)')),
       T(`رفضت ${whole(t.refused)} وقبلت ${whole(t.bought.length)}`, `Refused ${whole(t.refused)}, accepted ${whole(t.bought.length)}`),
       T('حدود لا يستطيع المحلل تغييرها. وأي خطأ يعني الرفض.', 'Limits the analyst cannot change. Any error means no.')),
     step('sim', T('المحاكاة تنفذ', 'Simulation'), band(area(`0,${a} 100,${a} 100,${b} 0,${b}`, full)),
@@ -505,7 +506,7 @@ function listPane() {
     h('div', { class: 'wrap' },
       segments(T('النتيجة', 'Result'), [['all', T('الكل', 'All')], ['won', T('رابحة', 'Won')], ['lost', T('خاسرة', 'Lost')], ['refused', T('مرفوضة', 'Refused')]], 'all', (x) => { filter.result = x; fill(); }),
       h('label', { class: 'row' }, T('العملة', 'Coin'), h('select', { onchange: (e) => { filter.pair = e.target.value; fill(); } },
-        h('option', { value: 'all' }, T('كلتاهما', 'Both')), data.limits.pairs.map((x) => h('option', { value: x }, coin(x))))), count),
+        h('option', { value: 'all' }, T('كل العملات', 'All coins')), data.limits.pairs.map((x) => h('option', { value: x }, coin(x))))), count),
     h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': T('القرارات', 'Decisions') }, h('table', {}, h('caption', { class: 'only-read' }, T('القرارات', 'Decisions')), h('thead', {}, heads), body)));
 }
 
@@ -628,7 +629,7 @@ function replayView({ simulated: m, history, actual, stake }, target, hours) {
     h('div', { class: 'odds', 'aria-hidden': 'true' }, [['t', m.target], ['s', m.stop], ['n', m.neither]].map(([look, share]) => h('i', { class: look, style: `flex:${share}` }))),
     h('div', { class: 'wrap' }, part('t', m.target, T('الهدف أولاً', 'Target first')), part('s', m.stop, T('الخسارة أولاً', 'Loss first')), part('n', m.neither, T('لا هذا ولا ذاك', 'Neither'))),
     picture,
-    h('div', { class: 'wrap muted' }, h('span', { class: 'row' }, h('i', { class: 'sw', style: 'background:#a9cda8' }), T('المدى المحتمل', 'Possible range')),
+    h('div', { class: 'wrap muted' }, h('span', { class: 'row' }, h('i', { class: 'sw fan' }), T('المدى المحتمل', 'Possible range')),
       actual ? h('span', { class: 'row' }, h('i', { class: 'sw solid' }), T('السعر الحقيقي بعد القرار', 'The real price after the decision')) : null),
     h('p', { style: 'margin-block-start:12px' },
       actual ? T(`في الواقع ${real}. `, `In reality ${real}. `) : T('لا توجد أسعار كافية بعد هذا القرار لمعرفة ما حدث. ', 'There are not enough prices after this decision to see what happened. '),
@@ -774,12 +775,24 @@ function experimentsPane() {
         }))))));
 }
 
+/** What a safeguard recorded, in the page's language where the page knows the sentence; the program's own words otherwise. */
+function recorded(what) {
+  if (!ar) return h('bdi', { dir: 'ltr' }, what);
+  const paper = /^(\w+) was not started: (.*)$/s.exec(what);
+  if (paper) return [h('bdi', {}, paper[1]), ' لم تُشغَّل. ', why(paper[2])];
+  const adviser = /^the adviser was not heard: (.*)$/s.exec(what);
+  if (adviser) return ['لم يُسمع المستشار، فلم يُشترَ شيء. ', /anthropic package is not installed/.test(adviser[1]) ? 'حزمة anthropic غير مثبتة على هذا الحاسوب.' : /failed a moment ago/.test(adviser[1]) ? 'الخدمة فشلت قبل لحظة، فلم تُسأل من جديد.' : h('bdi', { dir: 'ltr' }, adviser[1])];
+  const stop = /^something tried to set it to (.*)$/.exec(what);
+  if (stop) return ['حاول شيء تغيير وقف الخسارة إلى ', h('bdi', { dir: 'ltr' }, stop[1]), '، ورُفض.'];
+  return h('bdi', { dir: 'ltr' }, what);
+}
+
 function statusPane() {
   const answer = h('p', { role: 'status' });
   const check = h('button', { type: 'button', class: 'key', onclick: async () => {
     check.disabled = true; answer.textContent = T('يُفحص الآن…', 'Checking…');
     try {
-      const { reachable } = await (await fetch('/api/okx')).json();
+      const { found: { reachable } } = await post('/api/okx', {});
       answer.textContent = reachable ? T('OKX متاحة لهذا البرنامج. يمكن تجربة التداول التجريبي المباشر.', 'This program can reach OKX. Live paper trading can be tried.')
         : T('لا يستطيع البرنامج الوصول إلى OKX من هذه الشبكة، حتى لو فتح موقعها في المتصفح.', 'This program cannot reach OKX from this network, even if its website opens in your browser.');
     } catch { answer.textContent = T('توقف برنامج اللوحة. شغّله ثم حدّث الصفحة.', 'The dashboard program has stopped. Start it, then reload the page.'); }
@@ -788,17 +801,509 @@ function statusPane() {
   const line = (name, look, title, text, more) => h('li', {}, icon(name, look), h('div', {}, h('h3', {}, title), h('p', { class: 'muted' }, text), more));
   return h('section', { class: 'half' }, h('h2', {}, T('ما الذي يعمل الآن؟', 'What works now?')), h('ul', { class: 'status' },
     line('yes', 'win', T('الاختبار على أسعار سابقة', 'Testing on past prices'), T('يعمل دون إنترنت، وهو مصدر كل ما في هذه الصفحة.', 'Works without the internet. It is where this page comes from.')),
-    data.available.dry_run ? line('yes', 'win', T('التداول التجريبي المباشر', 'Live paper trading'), T('توجد قرارات مسجلة. اخترها من أعلى الصفحة.', 'It has recorded decisions. Choose it at the top of the page.'))
-      : line('wait', '', T('التداول التجريبي المباشر', 'Live paper trading'), T('لم يبدأ بعد. يحتاج إلى أسعار OKX المباشرة.', 'Not started yet. It needs live prices from OKX.'), h('div', { class: 'wrap', style: 'margin-block-start:8px' }, check, answer)),
+    data.available.dry_run ? line('yes', 'win', T('التداول التجريبي المباشر', 'Live paper trading'), T('توجد قرارات مسجلة. اخترها من قائمة التشغيل في قسم القرارات.', 'It has recorded decisions. Choose it in the list of runs in the Decisions section.'))
+      : line('wait', '', T('التداول التجريبي المباشر', 'Live paper trading'), T('لا قرارات له بعد. يبدأ بزر «ابدأ» في قسم الاستراتيجيات، ويحتاج إلى أسعار OKX المباشرة.', 'It has no decisions yet. It starts with the "Start" key in the Strategies section, and needs live prices from OKX.'), h('div', { class: 'wrap', style: 'margin-block-start:8px' }, check, answer)),
     data.decisions.some((d) => d.analyst === ADVISED)
       ? line('yes', 'win', T('نموذج ذكاء اصطناعي', 'An AI model'), T('مستشار في هذا التشغيل: يعترض على الشراء فقط. لا يقترح ولا ينفذ، وطبقة المخاطر تحكم بعده.', 'It advises in this run and can only object to a purchase. It proposes and places nothing, and the risk layer rules after it.'))
       : line('wait', '', T('نموذج ذكاء اصطناعي', 'An AI model'), T('غير مستخدم في هذا التشغيل. المحلل قواعد ثابتة.', 'Not used in this run. The analyst is a set of fixed rules.')),
     data.halted ? line('no', 'loss', T('زر الإيقاف: الشراء موقوف', 'Kill switch: buying is off'), T('لن يشتري الوكيل شيئاً حتى تعيد تشغيله بالأمر:', 'The agent buys nothing until you switch it back on with:'), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\kill.ps1 -Off'))
       : line('yes', 'win', T('زر الإيقاف: الشراء مسموح', 'Kill switch: buying is allowed'), T('لإيقاف كل شراء جديد فوراً شغّل:', 'To stop every new purchase at once, run:'), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\kill.ps1')),
-    data.incidents.count ? line('wait', '', T(`تدخّلت الحمايات ${times(data.incidents.count)}`, `Safeguards had to act ${times(data.incidents.count)}`), T('آخر مرة:', 'Last time:'), h('code', { class: 'command' }, `${data.incidents.recent[0].time.slice(0, 16).replace('T', ' ')} · ${data.incidents.recent[0].source}: ${data.incidents.recent[0].what}`))
+    data.incidents.count ? line('wait', '', T(`تدخّلت الحمايات ${times(data.incidents.count)}`, `Safeguards had to act ${times(data.incidents.count)}`), T(`آخر مرة ${stamp(data.incidents.recent[0].time)}. التفاصيل في «آخر ما سجّلته الحمايات» أدناه.`, `Last time ${stamp(data.incidents.recent[0].time)}. The details are under "What the safeguards last recorded" below.`))
       : line('yes', 'win', T('لم تُسجَّل أي محاولة لتجاوز الحدود', 'No attempt to get past a limit is on record'), T('كل محاولة لتجاوز حد أو تعطيل حماية تُسجَّل وتظهر هنا.', 'Every attempt to pass a limit or switch a safeguard off is recorded and shown here.')),
     line('no', 'loss', T('التداول بمال حقيقي', 'Trading real money'), T('مغلق. سكربتات التشغيل ترفض العمل إن وجدت مفاتيح أو تعطّل الوضع التجريبي.', 'Closed. The start scripts refuse to run if they find keys or if paper mode is off.'))));
 }
+
+/* ---------- words explained where they stand ---------- */
+
+const WORDS = {
+  baseline: [T('المرجع', 'The baseline'), T('الاستراتيجية التي تُقاس بها كل استراتيجية أخرى: AgentSlowTrend. هي الخط النحاسي في كل شريط. المرجع ليس رابحاً بالضرورة؛ هو فقط نقطة المقارنة الثابتة.', 'The strategy every other one is set beside: AgentSlowTrend. It is the copper line in every bar. The baseline is not necessarily profitable; it is only the fixed point of comparison.')],
+  lead: [T('تفوّق لا يفسّره الحظ', 'A lead luck does not explain'), T('تُقارن الاستراتيجية بالمرجع أسبوعاً بأسبوع، ثم يُعاد سحب هذه الأسابيع آلاف المرات لمعرفة مجال الفرق. إن بقي المجال كله فوق الصفر فالتفوّق أكبر مما يعطيه الحظ وحده. وهذا على فترة الدراسة فقط، وليس دليلاً على ربح قادم.', 'A strategy is compared with the baseline week by week, and those weeks are drawn again thousands of times to find the range of the difference. If the whole range stays above zero, the lead is more than luck alone gives. This holds for the studied period only, and is no proof of a gain to come.')],
+  room: [T('هامش الحظ', 'Room for luck'), T('كم مرة من مئة نقبل أن يخدعنا الحظ فنحسب فرقاً غير موجود. يُقسم هذا الهامش على عدد الاستراتيجيات المقارَنة، فكلما كثرت صار الشرط أشد.', 'How often in a hundred we accept being fooled by luck into seeing a difference that is not there. This room is divided by the number of strategies compared, so the more there are, the stricter the test.')],
+  profit: [T('الربح', 'Result'), T('مجموع ما ربحته أو خسرته الصفقات المغلقة في فترة الدراسة، بمال وهمي، بعد الرسوم (0.15% لكل جهة) وبعد الانزلاق السعري.', 'What the closed trades gained or lost together on the studied period, with pretend money, after fees (0.15% a side) and after slippage.')],
+  drawdown: [T('أقصى تراجع', 'Worst drop'), T('أكبر هبوط للنتيجة من أعلى قمة بلغتها إلى القاع الذي تلاها. يقول كم كان عليك أن تصبر في أسوأ لحظة.', 'The largest fall of the result from a top it had reached to the bottom that followed. It says how much patience the worst moment asked for.')],
+  trades: [T('الصفقات', 'Trades'), T('عدد الصفقات المغلقة في فترة الدراسة. أقل من 30 صفقة لا تكفي لأي مقارنة، فيُكتب السبب بدل الحكم.', 'The closed trades on the studied period. Fewer than 30 are too few for any comparison, so the reason is written in place of a verdict.')],
+  studied: [T('فترة الدراسة', 'The studied period'), T('الجزء الأقدم من الأسعار. يُسمح بتجربة الأفكار عليه كما تشاء، ولهذا لا يثبت الربح عليه شيئاً وحده.', 'The older part of the prices. Ideas may be tried on it at will, which is why a gain on it proves nothing by itself.')],
+  kept: [T('الفترة المقفلة', 'The kept-aside period'), T('الجزء الأحدث من الأسعار. لا يُفتح لفكرة إلا مرة واحدة، بأمر يُكتب يدوياً ويُطلب تأكيده، ونتيجته لا تُعاد. أزرار هذه الصفحة لا تفتحه أبداً.', 'The newest part of the prices. It is opened for an idea only once, by a command typed by hand and confirmed, and the result stands. No key on this page ever opens it.')],
+  look: [T('النظرة', 'A look'), T('كل مرة تُفتح فيها الفترة المقفلة لفكرة هي نظرة. كل نظرة لاحقة تُترك فيها للحظ مساحة أصغر، لأن تكرار النظر يجعل الصدفة تبدو نجاحاً.', 'Every time the kept-aside period is opened for an idea is a look. Each later look leaves luck less room, because looking again and again makes chance look like success.')],
+  slippage: [T('الانزلاق السعري', 'Slippage'), T('الفرق بين السعر الذي أردته والسعر الذي كنت ستحصل عليه فعلاً. يُحسب هنا 5% من مدى شمعة الساعة لكل جهة.', 'The gap between the price you wanted and the one you would really have got. It is counted here as 5% of the hour\'s range a side.')],
+  paper: [T('التداول التجريبي', 'Paper trading'), T('الاستراتيجية تعمل على أسعار OKX المباشرة لكن بمال وهمي: لا يصل أي أمر إلى حسابك، ولا يحتاج المشروع أي مفتاح. يعمل على هذا الحاسوب فقط وما دام مفتوحاً.', 'The strategy runs on live OKX prices with pretend money: no order reaches your account, and the project needs no key. It runs on this computer only, and only while it is on.')],
+  gate: [T('طبقة المخاطر', 'The risk layer'), T('حدود ثابتة تراجع كل اقتراح شراء قبل تنفيذه: المبلغ، عدد الصفقات، الخسارة اليومية وغيرها. لا يستطيع أي محلل تغييرها، وأي خطأ يعني الرفض.', 'Fixed limits that review every proposal to buy before it is carried out: the amount, the number of trades, the daily loss and more. No analyst can change them, and any error means no.')],
+  mark: [T('البصمة', 'The fingerprint'), T('رمز قصير يتغيّر إذا تغيّر أي سعر أو أي سطر من الكود أو الإعدادات أو التكاليف. لا تُقارن نتيجتان ببصمتين مختلفتين.', 'A short code that changes when any price, any line of the code, a setting or a cost changes. Two results with different fingerprints are never compared.')],
+  replay: [T('آلة الزمن', 'The time machine'), T('تعيد آلاف المستقبلات المحتملة لقرار واحد، مما عُرف قبله فقط، ثم تريك ما حدث فعلاً. محاكاة للفهم، لا يستخدمها الوكيل.', 'It plays thousands of possible futures of one decision, from what was known before it only, then shows what really happened. A simulation for understanding; the agent does not use it.')],
+  candidate: [T('مرشّحة', 'A candidate'), T('فكرة ربحت في فترة الدراسة ثم في الفترة المقفلة بما يتجاوز هامش الحظ. تستحق التجربة المباشرة بمال وهمي، وليست دليلاً على ربح.', 'An idea that gained on the studied period and then on the kept-aside one beyond the room for luck. It deserves paper trading, and is no proof of profit.')],
+};
+
+function hint(name) {
+  const [term, text] = WORDS[name];
+  return h('details', { class: 'hint' }, h('summary', { 'aria-label': T(`ما معنى: ${term}؟`, `What does this mean: ${term}?`) }, '?'), h('p', {}, h('b', {}, term), T('. ', '. '), text));
+}
+document.addEventListener('click', (event) => {
+  for (const open of document.querySelectorAll('.hint[open]')) if (!open.contains(event.target)) open.open = false;
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  for (const open of document.querySelectorAll('.hint[open]')) { open.open = false; open.firstChild.focus(); }
+});
+
+/* ---------- the rail ---------- */
+
+const GLYPHS = {
+  rank: [['path', 'M4 6h16', 'g-a'], ['path', 'M4 12h11', 'g-b'], ['path', 'M4 18h7', 'g-c']],
+  eye: [['path', 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z'], ['circle', [12, 12, 3], 'g-a']],
+  shield: [['path', 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'], ['path', 'M8.5 12l2.5 2.5 4.5-5', 'g-a']],
+  flask: [['path', 'M9 3h6m-5 0v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3'], ['circle', [10, 16, 0.9], 'g-a'], ['circle', [13.5, 17.5, 0.9], 'g-b'], ['circle', [12, 14, 0.9], 'g-c']],
+  candles: [['path', 'M7 3v4m0 9v5M4 7h6v9H4z', 'g-a'], ['path', 'M17 3v3m0 7v8M14 6h6v7h-6z', 'g-b']],
+  book: [['path', 'M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2z'], ['path', 'M9 8h6', 'g-a'], ['path', 'M9 12h6', 'g-b']],
+};
+const glyph = (name) => s('svg', { class: 'glyph', viewBox: '0 0 24 24', 'aria-hidden': 'true', 'data-g': name },
+  GLYPHS[name].map(([tag, shape, look]) => tag === 'path' ? s('path', { d: shape, class: look }) : s('circle', { cx: shape[0], cy: shape[1], r: shape[2], class: look })));
+
+const VIEWS = [
+  ['strategies', T('الاستراتيجيات', 'Strategies'), 'rank'],
+  ['decisions', T('القرارات', 'Decisions'), 'eye'],
+  ['risk', T('المخاطر', 'Risk'), 'shield'],
+  ['experiments', T('سجل التجارب', 'Experiments'), 'flask'],
+  ['market', T('السوق والأسعار', 'Market and prices'), 'candles'],
+  ['words', T('المصطلحات', 'Glossary'), 'book'],
+];
+
+let view = 'strategies', chosenRun = null, live = { job: null, paper: null }, refusal = null, hot = null, raceBox = null;
+const openRungs = new Set();
+const local = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+const stamp = (x) => x ? local.format(typeof x === 'string' ? Date.parse(x) : x) : T('لا يوجد بعد', 'none yet');
+const brief = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'numeric', year: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const season = date({ month: 'short', year: 'numeric' });
+const list = (names) => new Intl.ListFormat(ar ? 'ar' : 'en', { type: 'conjunction' }).format(names);
+const usdt = (x) => [h('bdi', { dir: 'ltr' }, signed(x)), '\u00a0USDT'];
+
+function rail() {
+  $('nav').replaceChildren(...VIEWS.map(([name, text, picture]) => h('li', {}, h('a', { href: `#${name}`, 'aria-current': name === view ? 'page' : null }, glyph(picture), h('span', {}, text),
+    name === 'experiments' && data?.experiments.length ? h('span', { class: 'count' }, whole(data.experiments.length)) : null))));
+  if (!data) return;
+  const u = data.updated, candle = Math.max(0, ...Object.values(data.ground.coins).filter(Boolean).map((c) => c.last));
+  const line = (text, when) => h('span', {}, text, h('bdi', {}, when ? brief.format(when) : '—'));
+  $('foot').replaceChildren(...[h('b', {}, T('آخر تحديث على هذا الحاسوب', 'Last updated on this computer')),
+    line(T('القياسات', 'Measurements'), u.trials), line(T('القرارات', 'Decisions'), u.decisions), line(T('سجل التجارب', 'Experiments'), u.experiments),
+    line(T('أحدث شمعة', 'Newest candle'), candle || null), u.pushed ? line(T('آخر حفظ في Git', 'Last commit in Git'), u.pushed) : null].filter(Boolean));
+}
+
+function topBar() {
+  const ok = !data.unsafe.length, p = live.paper ?? data.paper, job = live.job, busy = job && job.ended === null;
+  const newest = Math.max(0, ...Object.values(data.updated).filter(Boolean));
+  $('top').replaceChildren(...[
+    h('p', { class: `chip ${ok ? 'safe' : 'unsafe'}` }, icon(ok ? 'gate' : 'no'), ok ? T('محاكاة فقط: لا مال حقيقي ولا مفاتيح', 'Simulation only: no real money, no keys') : T(`إعداد غير آمن: ${data.unsafe.join('، ')}`, `Unsafe settings: ${data.unsafe.join(', ')}`),
+      data.halted ? h('span', { class: 'halt' }, T('الشراء موقوف', 'Buying is off')) : null),
+    h('p', { class: `chip ${p.running ? 'live' : ''}` }, h('i', { class: 'dot' }), T('التداول التجريبي: ', 'Paper trading: '),
+      p.running ? [T('يعمل', 'running'), h('small', {}, h('bdi', {}, p.strategy))] : T('متوقف', 'stopped')),
+    busy ? h('p', { class: 'chip busy' }, h('i', { class: 'dot' }), T('يُقاس الآن: ', 'Measuring now: '), h('bdi', {}, job.current)) : null,
+    h('p', { class: 'when' }, T('آخر تحديث للبيانات: ', 'Data last updated: '), newest ? stamp(newest) : '—')].filter(Boolean));
+}
+
+/* ---------- acting ---------- */
+
+let toastTimer;
+function say(text) {
+  let toast = $('toast');
+  if (!toast) document.body.append(toast = h('p', { id: 'toast', class: 'toast', role: 'status' }));
+  toast.textContent = text;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 7000);
+}
+const STOPPED = T('توقف برنامج اللوحة. شغّله من Open-Dashboard.cmd ثم حدّث الصفحة.', 'The dashboard program has stopped. Start it with Open-Dashboard.cmd, then reload the page.');
+
+async function post(where, body) {
+  const answer = await fetch(where, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return { ok: answer.ok, status: answer.status, found: await answer.json().catch(() => ({})) };
+}
+
+const measuringNow = () => Boolean(live.job && live.job.ended === null);
+
+async function testNow(name) {
+  if (measuringNow()) { say(T('قياس آخر يعمل الآن. انتظر حتى ينتهي.', 'Another measurement is running. Wait until it ends.')); return; }
+  try {
+    const { ok, status, found } = await post('/api/test', { strategy: name });
+    if (!ok) { say(status === 409 ? T('قياس آخر يعمل الآن. انتظر حتى ينتهي.', 'Another measurement is running. Wait until it ends.') : T('رفض البرنامج بدء القياس.', 'The program refused to start the measurement.')); return; }
+    live.job = found;
+    paintLive();
+    $('jobstrip')?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    poll();
+  } catch { say(STOPPED); }
+}
+
+/** A refusal in the page's language where the page knows the sentence; the program's own words otherwise. */
+function why(text) {
+  if (!text) return '';
+  if (text.startsWith('OKX is not reachable')) return T('لا يستطيع البرنامج الوصول إلى OKX من هذه الشبكة، فلن تصل أسعار مباشرة. جرّب من الحاسوب الذي يصل إلى OKX.', 'This program cannot reach OKX from this network, so no live prices would arrive. Try from the computer that reaches OKX.');
+  const busy = /^(\w+) is already paper trading/.exec(text);
+  if (busy) return T(`${busy[1]} تعمل الآن على هذا الحاسوب. أوقفها أولاً.`, `${busy[1]} is paper trading on this computer now. Stop it first.`);
+  if (text === 'stopped by hand') return T('أُوقف بالزر.', 'Stopped with the key.');
+  const alone = /^it ended by itself: (.*)$/s.exec(text);
+  if (alone) return [T('انتهى من تلقاء نفسه. آخر ما كتبه البرنامج: ', 'It ended by itself. The last thing the program wrote: '), h('bdi', { dir: 'ltr' }, alone[1])];
+  return [T('السبب كما كتبه البرنامج: ', 'The reason in the program\'s own words: '), h('bdi', { dir: 'ltr' }, text)];
+}
+
+async function paperNow(action, name, key) {
+  if (key.getAttribute('aria-disabled') === 'true') return;
+  key.setAttribute('aria-disabled', 'true');
+  key.lastChild.textContent = action === 'start' ? T('يفحص…', 'Checking…') : T('يوقف…', 'Stopping…');
+  try {
+    const { ok, found } = await post('/api/paper', { action, strategy: name });
+    if (!ok) { say(T('رفض البرنامج هذا الطلب.', 'The program refused this request.')); }
+    refusal = ok && found.refused ? { strategy: name, text: found.refused } : null;
+    await refresh(false);
+    if (ok && !found.refused) say(action === 'start' ? T(`بدأ التداول التجريبي: ${name}`, `Paper trading started: ${name}`) : T('أُوقف التداول التجريبي.', 'Paper trading was stopped.'));
+    else if (refusal) ($('refused') ?? $('paperbox'))?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  } catch { say(STOPPED); key.removeAttribute('aria-disabled'); }
+}
+
+/* ---------- the strategies ---------- */
+
+const STAGES = [['starting', T('يبدأ', 'Starting')], ['candles', T('يقرأ الشموع', 'Reading the candles')], ['simulate', T('يحاكي الصفقات', 'Simulating the trades')], ['measure', T('يقيس النتيجة', 'Measuring the result')], ['saved', T('يحفظ', 'Saving')]];
+
+function jobStrip() {
+  const job = live.job;
+  if (!job) return h('div', { id: 'jobstrip', hidden: true });
+  const total = job.strategies.length, done = job.done.length, at = Math.max(0, STAGES.findIndex(([name]) => name === job.stage));
+  if (job.ended !== null) {
+    const failed = job.done.filter((x) => !x.ok), seconds = Math.round((job.ended - job.started) / 1000);
+    return h('div', { class: 'jobstrip', id: 'jobstrip', role: 'status' },
+      h('p', { class: 'row' }, icon(job.ok ? 'yes' : 'no', job.ok ? 'win' : 'loss'), h('b', {}, job.ok
+        ? T(`انتهى القياس: ${plural(done, ['استراتيجية واحدة', 'استراتيجيتان', 'استراتيجيات', 'استراتيجية', 'استراتيجية'], ['strategy', 'strategies'])} في ${whole(seconds)} ثانية. النتيجة في السلّم أدناه.`, `Measured ${plural(done, [], ['strategy', 'strategies'])} in ${whole(seconds)} seconds. The result is in the ladder below.`)
+        : T('لم يكتمل القياس.', 'The measurement did not finish.'))),
+      failed.map((x) => h('p', {}, h('bdi', {}, x.strategy), ': ', h('bdi', { dir: 'ltr' }, x.text))),
+      job.ok ? null : job.said.map((x) => h('p', { class: 'log' }, x)));
+  }
+  const share = (done + (at + 0.5) / STAGES.length) / total;
+  return h('div', { class: 'jobstrip', id: 'jobstrip', role: 'status' },
+    h('p', {}, h('b', {}, T('يُقاس الآن: ', 'Measuring now: '), h('bdi', {}, job.current)), total > 1 ? T(` (${whole(done + 1)} من ${whole(total)})`, ` (${whole(done + 1)} of ${whole(total)})`) : null,
+      h('span', { class: 'muted' }, T(` · مضى ${whole(Math.round((Date.now() - job.started) / 1000))} ثانية`, ` · ${whole(Math.round((Date.now() - job.started) / 1000))} seconds so far`))),
+    h('ol', { class: 'stages' }, STAGES.map(([, text], i) => h('li', { class: i < at ? 'done' : i === at ? 'now' : null }, i < at ? icon('yes') : null, text))),
+    h('div', { class: 'meter', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(share * 100), 'aria-label': T('تقدّم القياس', 'Progress of the measurement') }, h('i', { style: `width:${(share * 100).toFixed(1)}%` })));
+}
+
+function paperBox() {
+  const p = live.paper ?? data.paper;
+  return h('aside', { class: `paperbox${p.running ? ' on' : ''}`, id: 'paperbox' },
+    h('h2', {}, T('التداول التجريبي المباشر', 'Live paper trading'), hint('paper')),
+    h('p', { class: 'state' }, h('i', { class: 'dot' }), p.running ? T('يعمل', 'Running') : T('متوقف', 'Stopped')),
+    p.running ? [h('p', {}, h('bdi', {}, p.strategy), T(`، منذ ${stamp(p.since)}، بمال وهمي فقط.`, `, since ${stamp(p.since)}, with pretend money only.`)),
+      h('button', { type: 'button', class: 'key danger', 'data-k': 'stop', onclick: (event) => paperNow('stop', p.strategy, event.currentTarget) }, icon('stop'), h('span', {}, T('أوقف', 'Stop')))]
+      : p.strategy ? h('p', {}, T('آخر تشغيل: ', 'Last run: '), h('bdi', {}, p.strategy), T(`، انتهى ${stamp(p.ended)}. `, `, ended ${stamp(p.ended)}. `), why(p.why))
+        : h('p', {}, T('لم يُشغَّل على هذا الحاسوب بعد. اختر استراتيجية من السلّم واضغط «ابدأ».', 'Not started on this computer yet. Choose a strategy in the ladder and press "Start".')),
+    refusal ? h('p', { class: 'alert', role: 'alert' }, h('b', {}, T('لم يبدأ: ', 'It did not start: ')), h('bdi', {}, refusal.strategy), '. ', why(refusal.text)) : null,
+    p.log.length ? h('details', {}, h('summary', {}, T('آخر ما كتبه البرنامج', 'The last lines of the program')), h('div', { class: 'log', tabindex: 0 }, p.log.map((x) => h('div', {}, x)))) : null,
+    h('p', { class: 'muted' }, T('يعمل على هذا الحاسوب فقط وما دام مفتوحاً. على الحاسوب الآخر ترى ما حُفظ ورُفع إلى GitHub آخر مرة.', 'It runs on this computer only, while it is on. The other computer shows what was last saved and pushed to GitHub.')));
+}
+
+function racePane(rows, base, periods) {
+  const WEEK = 7 * 24 * HOUR, from = periods.first, to = periods.cut;
+  const lines = rows.filter((row) => row.trial && row.trial.weeks.length === base.trial.weeks.length && (row.baseline || ranked(row))).map((row) => {
+    let total = 0;
+    return { row, points: [[from, 0], ...row.trial.weeks.map((week, i) => [Math.min(from + (i + 1) * WEEK, to), total += week])] };
+  });
+  const moments = lines[0].points.map((x) => x[0]), mine = lines.find((x) => x.row.baseline);
+  const leader = () => lines.find((x) => x.row.strategy === hot && !x.row.baseline) ?? lines.find((x) => !x.row.baseline);
+  const worth = (x) => `${signed(x)}\u00a0USDT`;
+  raceBox = chart({
+    title: T(`النتيجة المتراكمة لكل استراتيجية أسبوعاً بأسبوع على فترة الدراسة. المرجع انتهى عند ${worth(mine.points.at(-1)[1])}`, `Running result of every strategy, week by week, on the studied period. The baseline ended at ${worth(mine.points.at(-1)[1])}`),
+    height: 300, side: 244, times: [from, to], values: margin([0, ...lines.flatMap((x) => x.points.map((p) => p[1]))]), axis: whole,
+    marksOnTime: (room) => {
+      const found = [], start = new Date(from);
+      for (let m = 0; ; m += 1) { const middle = Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + m, 15); if (middle > to) break; if (middle > from) found.push([middle, season(middle)]); }
+      const every = Math.ceil((found.length * 118) / room);
+      return found.filter((_, i) => i % every === 0);
+    },
+    draw: ({ svg, x, y, wide }) => {
+      const shown = leader();
+      for (const one of [...lines.filter((l) => l !== mine && l !== shown), shown, mine].filter(Boolean)) {
+        svg.append(s('path', { d: path(one.points.map(([a, b]) => [x(a), y(b)])), pathLength: 1, class: `line race${one === mine ? ' base' : one === shown ? ' on' : ''}${one.row.gated ? '' : ' out'}` }));
+      }
+      if (!wide) return;
+      const end = x(to) + 10;
+      let low = y(mine.points.at(-1)[1]) + 5;
+      if (shown) {
+        const other = y(shown.points.at(-1)[1]) + 5;
+        if (Math.abs(low - other) < 22) low = other + (low < other ? -22 : 22);
+        svg.append(label(end, other, `${shown.row.strategy} ${worth(shown.points.at(-1)[1])}`, 'l', 'strong'));
+      }
+      svg.append(label(end, low, T(`المرجع ${worth(mine.points.at(-1)[1])}`, `Baseline ${worth(mine.points.at(-1)[1])}`), 'l', 'strong'));
+      // The line that ends highest draws the eye first: it says its name, and that nothing guards it when nothing does.
+      const top = lines.reduce((a, b) => (b.points.at(-1)[1] > a.points.at(-1)[1] ? b : a));
+      const high = y(top.points.at(-1)[1]) + 5;
+      if (top !== mine && top !== shown && Math.abs(high - low) > 44 && (!shown || Math.abs(high - (y(shown.points.at(-1)[1]) + 5)) > 44)) {
+        svg.append(label(end, high, `${top.row.strategy} ${worth(top.points.at(-1)[1])}`, 'l'));
+        if (!top.row.gated) svg.append(label(end, high + 20, T('خارج بوابة المخاطر', 'outside the risk gate'), 'l'));
+      }
+    },
+    near: (time) => {
+      const i = nearest(moments, Math.min(Math.max(time, from), to)), shown = leader();
+      const said = [dayYear(moments[i]), T(`المرجع: ${worth(mine.points[i][1])}`, `Baseline: ${worth(mine.points[i][1])}`)];
+      if (shown) said.push(`${shown.row.strategy}: ${worth(shown.points[i][1])}`);
+      return { time: moments[i], lines: said };
+    },
+  });
+  return h('div', { class: 'race' },
+    h('div', { class: 'wrap muted' }, h('span', { class: 'row' }, h('i', { class: 'sw solid' }), T('المرجع', 'The baseline')),
+      h('span', { class: 'row' }, h('i', { class: 'sw pale' }), T('بقية الاستراتيجيات. مرّ على درجة في السلّم لتُبرز خطها', 'The other strategies. Point at a rung of the ladder to bring out its line')),
+      lines.some((x) => !x.row.gated) ? h('span', { class: 'row' }, h('i', { class: 'sw dash' }), T('خط متقطع: استراتيجية خارج بوابة المخاطر', 'Dashed: a strategy outside the risk gate')) : null,
+      h('span', {}, T('USDT بعد الرسوم والانزلاق، أسبوعاً بأسبوع', 'USDT after fees and slippage, week by week'))),
+    raceBox);
+}
+
+/** A strategy whose lead was measured: it has a place in the ladder and a capsule on the bar. */
+const ranked = (row) => Boolean(row.against && 'low' in row.against && row.against.verdict !== 'too_few');
+
+/** Why a strategy outside the risk gate is never started, in the page's language. */
+const outside = (row) => (ar && row.ungated.some((x) => /is not built on GatedStrategy/.test(x)) ? 'ليست مبنية على GatedStrategy، فمشترياتها لا تمر ببوابة المخاطر. لذلك تُقاس هنا ولا تُشغَّل.' : [T('خارج بوابة المخاطر، فلن تُشغَّل: ', 'Outside the risk gate, so it is never started: '), h('bdi', { dir: 'ltr' }, row.ungated.join('; '))]);
+
+function lit(name) {
+  if (hot === name) return;
+  hot = name;
+  $('main').classList.remove('enter');
+  if (raceBox) redraws.get(raceBox)?.();
+}
+
+function rung(row, place, reach, base, found, deep) {
+  const trial = row.trial, train = trial?.train, against = row.against, name = row.strategy;
+  const paper = live.paper ?? data.paper, running = paper.running && paper.strategy === name;
+  let tag, picture, words, state = '';
+  if (row.baseline) [tag, picture, words] = ['none', 'flag', T('خط المقارنة لكل ما تحته', 'The line everything below is set against')];
+  else if (!trial) [tag, picture, words] = ['cannot', 'wait', T('لم تُقَس بعد: اضغط «اختبار»', 'Not measured yet: press "Test"')];
+  else if (against.verdict === 'beats') [tag, picture, words, state] = ['beats', 'yes', T('تفوّق لا يفسّره الحظ', 'A lead luck does not explain'), 'beats'];
+  else if (against.verdict === 'worse') [tag, picture, words, state] = ['worse', 'no', T('تأخّر عن المرجع لا يفسّره الحظ', 'Behind the baseline beyond luck'), 'worse'];
+  else if (against.verdict === 'no_clear_difference') [tag, picture, words] = ['none', 'wait', T('لا فرق واضح', 'No clear difference')];
+  else if (against.verdict === 'too_few') [tag, picture, words] = ['cannot', 'wait', T(`لا يُقاس الفرق: الصفقات أقل من ${whole(found.min_trades)}`, `Cannot be compared: fewer than ${whole(found.min_trades)} trades`)];
+  else if (against.verdict === 'other_prices') [tag, picture, words] = ['cannot', 'wait', T('لا يُقاس الفرق: قيست على أسعار غير أسعار المرجع. اختبرهما من جديد', 'Cannot be compared: measured on other prices than the baseline. Test both again')];
+  else [tag, picture, words] = ['cannot', 'wait', T('لا يُقاس الفرق: المرجع نفسه لم يُقَس بعد', 'Cannot be compared: the baseline itself has not been measured yet')];
+  const spot = (value) => `${Math.min(100, Math.max(0, 50 + (50 * value) / reach)).toFixed(2)}%`;
+  const measured = ranked(row);
+  const exact = format({ minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero' });
+  const luck = h('div', { class: 'luck' },
+    h('div', { class: 'track', role: 'img', 'aria-label': measured ? T(`الفرق عن المرجع ${signed(against.lead)} USDT، ومجاله من ${signed(against.low)} إلى ${signed(against.high)}`, `Lead over the baseline ${signed(against.lead)} USDT, range ${signed(against.low)} to ${signed(against.high)}`) : words },
+      measured ? h('i', { class: `cap ${state}`, style: `inset-inline-start:${spot(against.low)};width:calc(${spot(against.high)} - ${spot(against.low)})` }) : null,
+      h('i', { class: 'zero' }), measured ? h('i', { class: 'pin', style: `inset-inline-start:${spot(against.lead)}` }) : null),
+    row.baseline ? h('p', { class: 'muted' }, T('هذا هو المرجع: الخط النحاسي في كل شريط.', 'This is the baseline: the copper line in every bar.'))
+      : measured ? h('p', {}, T('الفرق ', 'Lead '), h('bdi', { dir: 'ltr', class: against.lead < 0 ? 'loss' : 'win' }, signed(against.lead)), '\u00a0USDT',
+        h('span', { class: 'muted' }, T('، المجال ', ', range '), h('bdi', { dir: 'ltr' }, exact(against.low)), T(' إلى ', ' to '), h('bdi', { dir: 'ltr' }, exact(against.high)),
+          Math.max(Math.abs(against.low), Math.abs(against.high)) > reach ? T('. مجاله أوسع من الشريط', '. Its range is wider than the bar') : null))
+        : h('p', { class: 'waits' }, words));
+  const depth = train && deep ? Math.min(1, train.drawdown / deep) : 0;
+  const fig = (text, word, value, look, under) => h('div', { class: `fig ${look.split(' ')[0]}`, style: under ? `--d:${depth.toFixed(3)}` : null }, h('span', {}, text, hint(word)), h('b', { class: look.split(' ')[1] ?? '' }, value), under);
+  // How deep the worst drop went, set against the deepest in the ladder: the colour and the bar say the same.
+  const figures = train ? h('div', { class: 'figs' },
+    fig(T('الربح USDT', 'Result USDT'), 'profit', signed(train.profit), `main ${train.profit < 0 ? 'loss' : train.profit > 0 ? 'win' : ''}`),
+    fig(T('أقصى تراجع USDT', 'Worst drop USDT'), 'drawdown', plain(train.drawdown), 'drop', h('i', { class: 'depth' }, h('i', {}))),
+    fig(T('الصفقات', 'Trades'), 'trades', whole(train.trades), 'count'))
+    : h('p', { class: 'muted' }, T('لا أرقام بعد. القياس يأخذ نحو نصف دقيقة.', 'No figures yet. A measurement takes about half a minute.'));
+  const notes = [
+    (row.stale ?? []).includes('code') ? T('تغيّر كودها بعد هذا القياس: اختبرها من جديد.', 'Its code changed after this measurement: test it again.') : null,
+    (row.stale ?? []).includes('prices') ? T('تغيّرت الأسعار بعد هذا القياس: اختبرها من جديد.', 'The prices changed after this measurement: test it again.') : null,
+  ].filter(Boolean);
+  const more = train ? h('div', { class: 'more', id: `more-${name}`, hidden: !openRungs.has(name) }, facts(row, base)) : null;
+  const opener = train ? h('button', { type: 'button', class: 'opener', 'aria-expanded': String(openRungs.has(name)), 'aria-controls': `more-${name}`, onclick: (event) => {
+    more.hidden = !more.hidden;
+    if (more.hidden) openRungs.delete(name); else openRungs.add(name);
+    event.currentTarget.setAttribute('aria-expanded', String(!more.hidden));
+  } }, T('تفاصيل القياس', 'Details of the measurement')) : null;
+  return h('article', { class: `rung${row.baseline ? ' base' : ''} ${state}`, style: `--n:${place}`, 'aria-label': name, onpointerenter: () => lit(name), onfocusin: () => lit(name) },
+    h('p', { class: 'place', 'aria-label': row.baseline ? null : measured ? T(`الترتيب ${whole(place)}`, `Rank ${whole(place)}`) : null }, row.baseline ? T('المرجع', 'Baseline') : measured ? whole(place) : '—'),
+    h('div', { class: 'who' }, h('h3', {}, h('bdi', {}, name)), h('span', { class: `tag ${tag}` }, icon(picture), words),
+      running ? h('span', { class: 'tag beats' }, T('يعمل الآن بمال وهمي', 'Running now with pretend money')) : null,
+      notes.map((x) => h('span', { class: 'note' }, x))),
+    figures, luck,
+    h('div', { class: 'keys' },
+      h('button', { type: 'button', class: 'key', 'data-k': `test:${name}`, title: T('اختبار على أسعار سابقة (فترة الدراسة)', 'Test on past prices (the studied period)'), 'aria-label': T(`اختبار ${name} على أسعار سابقة`, `Test ${name} on past prices`), 'aria-disabled': measuringNow() ? 'true' : null, onclick: () => testNow(name) }, icon('test'), h('span', {}, T('اختبار', 'Test'))),
+      running ? h('button', { type: 'button', class: 'key danger', 'data-k': `paper:${name}`, 'aria-label': T(`أوقف التداول التجريبي: ${name}`, `Stop paper trading: ${name}`), onclick: (event) => paperNow('stop', name, event.currentTarget) }, icon('stop'), h('span', {}, T('أوقف', 'Stop')))
+        : row.gated ? h('button', { type: 'button', class: 'key', 'data-k': `paper:${name}`, title: T('ابدأ التداول التجريبي بمال وهمي', 'Start paper trading with pretend money'), 'aria-label': T(`ابدأ التداول التجريبي: ${name}`, `Start paper trading: ${name}`), onclick: (event) => paperNow('start', name, event.currentTarget) }, icon('play'), h('span', {}, T('ابدأ', 'Start')))
+          : h('button', { type: 'button', class: 'key', 'data-k': `paper:${name}`, 'aria-disabled': 'true', 'aria-label': T(`لا تُشغَّل ${name}: خارج بوابة المخاطر`, `${name} is never started: outside the risk gate`), onclick: () => say(T('هذه الاستراتيجية خارج بوابة المخاطر، فلا تُشغَّل. السبب مكتوب في درجتها.', 'This strategy is outside the risk gate, so it is never started. The reason is on its rung.')) }, icon('lock'), h('span', {}, T('ابدأ', 'Start'))),
+      opener),
+    row.gated ? null : h('p', { class: 'note wide-note' }, icon('lock'), h('span', {}, outside(row))),
+    refusal && refusal.strategy === name ? h('p', { class: 'alert', role: 'alert', id: 'refused' }, h('b', {}, T('لم يبدأ التداول التجريبي. ', 'Paper trading did not start. ')), why(refusal.text)) : null,
+    more);
+}
+
+/** What stands behind one rung, in sentences. */
+function facts(row, base) {
+  const trial = row.trial, part = trial.train, lines = [];
+  lines.push(h('p', {}, T(`على ${list(trial.pairs.map(coin))}، من ${dayYear(Date.parse(part.first))} إلى ${dayYear(Date.parse(part.last))}. أخذ القياس ${whole(trial.seconds)} ثانية.`,
+    `On ${list(trial.pairs.map(coin))}, from ${dayYear(Date.parse(part.first))} to ${dayYear(Date.parse(part.last))}. The measurement took ${whole(trial.seconds)} seconds.`)));
+  if (part.trades) lines.push(h('p', {}, T(`ربحت ${whole(part.wins)} من ${whole(part.trades)} صفقة. `, `It won ${whole(part.wins)} of ${whole(part.trades)} trades. `),
+    part.expectancy === null || part.expectancy === undefined ? null : [T('الصفقة الواحدة تساوي في المتوسط ', 'One trade is worth on average '), usdt(part.expectancy), '. '],
+    part.profit_factor === null || part.profit_factor === undefined ? null : T(`ربحت ${plain(part.profit_factor)}\u00a0USDT مقابل كل USDT خسرته.`, `It gained ${plain(part.profit_factor)}\u00a0USDT for every USDT it lost.`)));
+  if (part.interval) lines.push(h('p', {}, T('متوسط الصفقة بين ', 'An average trade lies between '), usdt(part.interval[0]), T(' و', ' and '), usdt(part.interval[1]), '. ',
+    part.interval[0] > 0 ? T('المجال كله فوق الصفر.', 'The whole range is above zero.') : part.interval[1] < 0 ? T('المجال كله تحت الصفر.', 'The whole range is below zero.') : T('المجال يشمل الصفر، فالربح نفسه قد يكون صدفة.', 'The range includes zero, so the gain itself may be chance.')));
+  if (part.costs !== undefined && part.trades) lines.push(h('p', {}, T(`دفعت ${plain(part.costs)}\u00a0USDT تكاليف، منها ${plain(part.slippage ?? 0)}\u00a0USDT انزلاق سعري. `, `It paid ${plain(part.costs)}\u00a0USDT in costs, ${plain(part.slippage ?? 0)}\u00a0USDT of it slippage. `),
+    part.without_best === null || part.without_best === undefined ? null : [T('دون أفضل 3 صفقات: ', 'Without its 3 best trades: '), usdt(part.without_best), '.']));
+  const pieces = part.parts ?? [];
+  if (pieces.length && part.trades) lines.push(h('p', {}, T(`على ${whole(pieces.length)} أجزاء متساوية من الزمن: `, `In ${whole(pieces.length)} equal stretches of time: `),
+    pieces.flatMap((x, i) => [i ? T('، ', ', ') : null, h('bdi', { dir: 'ltr', class: x.profit < 0 ? 'loss' : 'win' }, signed(x.profit))]), '\u00a0USDT.'));
+  if (!row.baseline && base?.trial && base.trial.weeks.length === trial.weeks.length) {
+    const better = trial.weeks.filter((week, i) => week > base.trial.weeks[i]).length, worse = trial.weeks.filter((week, i) => week < base.trial.weeks[i]).length;
+    lines.push(h('p', {}, T(`من ${whole(trial.weeks.length)} أسبوعاً: سبقت المرجع في ${whole(better)}، وتأخرت عنه في ${whole(worse)}، وتساويا في الباقي.`, `Of ${whole(trial.weeks.length)} weeks: ahead of the baseline in ${whole(better)}, behind it in ${whole(worse)}, level in the rest.`)));
+  }
+  lines.push(h('p', { class: 'muted' }, T(`قيست ${stamp(trial.when)}. `, `Measured ${stamp(trial.when)}. `), T('بصمة الكود ', 'Fingerprint of the code '), h('bdi', { dir: 'ltr' }, trial.version), T('، وبصمة الأسعار ', ', of the prices '), h('bdi', { dir: 'ltr' }, trial.data), '.', hint('mark')));
+  return lines;
+}
+
+function strategiesView() {
+  const found = data.strategies, all = found.rows, base = all.find((row) => row.baseline), periods = data.ground.periods;
+  // What could not be measured stands after everything that was, whatever its figures say.
+  const rows = [...all.filter((row) => row.baseline), ...all.filter((row) => !row.baseline && ranked(row)), ...all.filter((row) => !row.baseline && !ranked(row))];
+  const measured = rows.filter(ranked), ahead = measured.filter((row) => row.against.verdict === 'beats');
+  const coins = Object.keys(data.ground.coins).map(coin);
+  let title;
+  if (!base?.trial) title = T('لم يُقَس المرجع بعد. اضغط «اختبر الكل» لتبدأ المقارنة', 'The baseline has not been measured yet. Press "Test all" to begin the comparison');
+  else if (!measured.length) title = T('قيس المرجع وحده. اختبر بقية الاستراتيجيات لتُقارن به', 'Only the baseline is measured. Test the other strategies to set them beside it');
+  else if (ahead.length) title = T(`${plural(ahead.length, ['استراتيجية واحدة تتفوّق', 'استراتيجيتان تتفوّقان', 'استراتيجيات تتفوّق', 'استراتيجية تتفوّق', 'استراتيجية تتفوّق'], [])} على المرجع بما لا يفسّره الحظ`, `${plural(ahead.length, [], ['strategy leads', 'strategies lead'])} the baseline beyond what luck explains`);
+  else title = T(`لا استراتيجية من ${whole(measured.length)} تتفوّق على المرجع تفوّقاً لا يفسّره الحظ`, `None of ${whole(measured.length)} strategies leads the baseline beyond what luck explains`);
+  const train = base?.trial?.train;
+  const hero = h('section', { class: 'hero' },
+    h('div', { class: 'said' },
+      h('p', { class: 'over' }, icon('lock'), T('فترة الدراسة فقط · الفترة المقفلة مغلقة', 'Studied period only · the kept-aside period stays closed'), hint('kept')),
+      h('h1', {}, title),
+      periods ? h('p', {}, T(`كل استراتيجية قيست على ${list(coins)}، من ${dayYear(periods.first)} إلى ${dayYear(periods.cut - HOUR)}، بمال وهمي وبعد الرسوم والانزلاق السعري. `, `Every strategy was measured on ${list(coins)}, from ${dayYear(periods.first)} to ${dayYear(periods.cut - HOUR)}, with pretend money and after fees and slippage. `),
+        train ? [T('المرجع ', 'The baseline '), h('bdi', {}, found.baseline), T(' انتهى عند ', ' ended at '), usdt(train.profit), T(` من ${trades(train.trades)}، وأقصى تراجع له ${plain(train.drawdown)}\u00a0USDT. `, ` from ${trades(train.trades)}, with a worst drop of ${plain(train.drawdown)}\u00a0USDT. `)] : null,
+        T('لا شيء هنا دليل على ربح قادم.', 'Nothing here is proof of a gain to come.'))
+        : h('p', { class: 'alert' }, T('لا يمكن القياس الآن: ', 'Nothing can be measured now: '), h('bdi', { dir: 'ltr' }, data.ground.why ?? ''), T('. نزّل الشموع بالأمر scripts\\fetch.ps1 ثم scripts\\import.ps1.', '. Download the candles with scripts\\fetch.ps1, then scripts\\import.ps1.')),
+      h('div', { class: 'acts' },
+        h('button', { type: 'button', class: 'key lit', 'data-k': 'test:*', 'aria-disabled': measuringNow() || !periods ? 'true' : null, onclick: () => periods && testNow('*') }, icon('all'), h('span', {}, T('اختبر الكل', 'Test all'))),
+        h('span', { class: 'muted' }, T(`${plural(rows.length, ['استراتيجية واحدة', 'استراتيجيتان', 'استراتيجيات', 'استراتيجية', 'استراتيجية'], [])}، نحو نصف دقيقة لكل واحدة`, `${plural(rows.length, [], ['strategy', 'strategies'])}, about half a minute each`)))),
+    paperBox(), jobStrip(),
+    base?.trial && periods ? racePane(rows, base, periods) : null);
+  // One strategy with a huge range must not shrink every other bar to a dot: the scale holds four ranges in five, and a wider one is cut at the edge and says so.
+  const widths = measured.map((row) => Math.max(Math.abs(row.against.low), Math.abs(row.against.high))).sort((a, b) => a - b);
+  const reach = Math.max(1, widths[Math.floor((widths.length - 1) * 0.8)] ?? 1) * 1.08;
+  const deep = Math.max(0, ...rows.map((row) => row.trial?.train?.drawdown ?? 0));
+  let place = 0;
+  const ladder = h('section', { class: 'ladder', 'aria-label': T('ترتيب الاستراتيجيات', 'Ranking of the strategies') },
+    h('h2', {}, T('السلّم: من الأبعد أمام المرجع إلى الأبعد خلفه', 'The ladder: from furthest ahead of the baseline to furthest behind'), hint('lead')),
+    h('p', { class: 'muted' }, T('الترتيب بأسوأ طرف من مجال الفرق، لا بالربح وحده: من يتقدّم هو من يبقى متقدّماً حتى لو خانه الحظ. تُرك للحظ ', 'The order is by the worse end of the range, not by the gain alone: the one ahead is the one that stays ahead even when luck turns. Luck was left '),
+      h('bdi', { dir: 'ltr' }, share2(found.room)), T(` لكل استراتيجية (${percent(found.allowed)} مقسومة على ${whole(Math.max(found.compared, 1))}).`, ` of room per strategy (${percent(found.allowed)} divided by ${whole(Math.max(found.compared, 1))}).`), hint('room')),
+    h('div', { class: 'scale', 'aria-hidden': 'true' }, h('span', {}), h('span', {}), h('span', {}),
+      h('div', { class: 'ends' }, h('span', {}, h('bdi', { dir: 'ltr' }, `−${whole(reach)}`), T(' خلف المرجع', ' behind')), h('b', {}, T('المرجع 0', 'Baseline 0')), h('span', {}, T('أمام المرجع ', 'ahead '), h('bdi', { dir: 'ltr' }, `+${whole(reach)}`))), h('span', {})),
+    rows.map((row) => rung(row, row.baseline ? 0 : (place += 1), reach, base, found, deep)));
+  return { nodes: [hero, ladder] };
+}
+
+/* ---------- the other sections ---------- */
+
+const KINDS = { dry_run: T('تداول تجريبي مباشر', 'Live paper trading'), trial: T('قياس على فترة الدراسة', 'Measurement on the studied period'), backtest: T('اختبار على أسعار سابقة', 'Test on past prices') };
+
+function runPicker() {
+  const runs = [...data.runs];
+  if (data.run && !runs.some((x) => x.run === data.run)) runs.unshift({ run: data.run, kind: data.run.split(' ')[0], who: data.analyst });
+  if (!runs.length) return null;
+  const named = (x) => { const at = /\d{4}-\d\d-\d\d \d\d:\d\d/.exec(x.run); return [KINDS[x.kind] ?? x.kind, x.strategy ?? x.who, at ? `${at[0]} UTC` : null].filter(Boolean).join(' · '); };
+  return h('section', { class: 'picker' },
+    h('label', { class: 'row', for: 'run' }, icon('clock'), h('b', {}, T('التشغيل المعروض', 'The run shown'))),
+    h('select', { id: 'run', onchange: (event) => { chosenRun = event.target.value; selected = null; refresh(true); } }, runs.map((x) => h('option', { value: x.run, selected: x.run === data.run }, named(x)))),
+    h('span', { class: 'muted' }, T('لكل استراتيجية أحدث قياس لها، وللتداول التجريبي تشغيل باسم كل استراتيجية.', 'Each strategy has its newest measurement, and paper trading has a run named after each strategy.')));
+}
+
+function decisionsView() {
+  const picker = runPicker();
+  if (!data.decisions.length) {
+    return { nodes: [picker, h('section', { class: 'lede' }, h('h1', {}, data.run ? T('هذا التشغيل لم يقترح شيئاً بعد', 'This run has proposed nothing yet') : T('لا قرارات مسجلة بعد', 'No decisions recorded yet')),
+      h('p', {}, data.run ? T('التداول التجريبي يقترح حين تتحقق شروط المحلل، وقد تمر ساعات أو أيام دون اقتراح. اختر تشغيلاً آخر من القائمة.', 'Paper trading proposes when the analyst\'s conditions are met, and hours or days may pass without a proposal. Choose another run in the list.')
+        : T('اضغط «اختبار» على أي استراتيجية في قسم الاستراتيجيات، ثم عد إلى هنا لترى كل قرار وسببه.', 'Press "Test" on any strategy in the Strategies section, then come back to see every decision and its reason.')))].filter(Boolean) };
+  }
+  const t = totals();
+  const known = t.closed.findLast((d) => d.time + controls.hours * HOUR <= data.end);
+  selected = data.decisions.find((d) => d.id === selected?.id) ?? known ?? t.closed.at(-1) ?? data.decisions.at(-1);
+  return {
+    nodes: [picker, answerPane(t), ...flowPanes(t), totalPane(t), ...pricePanes(t), listPane(),
+      h('section', { class: 'detail', id: 'detail', tabindex: -1, 'aria-label': T('القرار المختار', 'The chosen decision') })].filter(Boolean),
+    after: () => select(selected),
+  };
+}
+
+function riskView() {
+  const l = data.limits, t = totals();
+  const tile = (value, text) => h('div', {}, h('b', {}, h('bdi', {}, value)), h('span', {}, text));
+  return { nodes: [
+    h('section', { class: 'lede' }, h('p', { class: 'over' }, icon('gate'), T('طبقة المخاطر', 'The risk layer'), hint('gate')),
+      h('h1', {}, T('حدود لا يستطيع أي محلل تجاوزها', 'Limits no analyst can pass')),
+      h('p', {}, T(`كل اقتراح شراء يمر بهذه الحدود قبل أن يُنفَّذ، في الاختبار وفي التداول التجريبي معاً. العملات المسموحة: ${list(l.pairs.map(coin))}. ملف محلي يستطيع أن يشدّدها فقط، ولا يستطيع أن يرخيها.`,
+        `Every proposal to buy passes these limits before it is carried out, in a test and in paper trading alike. The coins allowed: ${list(l.pairs.map(coin))}. A local file can only tighten them, never loosen them.`)),
+      h('div', { class: 'facts six' }, tile(`${whole(l.max_stake)}\u00a0USDT`, T('أقصى مبلغ للصفقة', 'Most for one trade')), tile(whole(l.max_open_trades), T('صفقات مفتوحة معاً', 'Trades open at once')),
+        tile(`${whole(l.max_exposure)}\u00a0USDT`, T('مجموع المفتوح', 'All open together')), tile(percent(l.stop_loss), T('وقف الخسارة', 'Stop loss')),
+        tile(`${whole(l.max_daily_loss)}\u00a0USDT`, T('خسارة اليوم', 'Loss in a day')), tile(whole(l.pairs.length), T('عملات مسموحة', 'Coins allowed')))),
+    limitsPane(t), statusPane(),
+    h('section', {}, h('h2', {}, T('آخر ما سجّلته الحمايات', 'What the safeguards last recorded')),
+      data.incidents.count ? [h('p', { class: 'muted' }, T(`في السجل ${times(data.incidents.count)}. هذه أحدثها:`, `On record ${times(data.incidents.count)}. These are the newest:`)),
+        h('ul', { class: 'status' }, data.incidents.recent.map((x) => h('li', {}, icon('wait', 'waits'), h('div', {}, h('h3', {}, h('bdi', {}, x.source), ' · ', stamp(x.time)), h('p', { class: 'muted' }, recorded(x.what))))))]
+        : h('p', {}, T('لا شيء. كل رفض لبدء التداول التجريبي وكل محاولة لتجاوز حد تُكتب هنا بسببها.', 'Nothing. Every refusal to start paper trading and every attempt to pass a limit is written here with its reason.'))),
+  ] };
+}
+
+function experimentsView() {
+  const look = data.look, kept = data.kept;
+  const tile = (value, text) => h('div', {}, h('b', {}, h('bdi', { dir: 'ltr' }, value)), h('span', {}, text));
+  return { nodes: [
+    h('section', { class: 'lede' }, h('p', { class: 'over' }, icon('sim'), T('سجل التجارب', 'The experiments')),
+      h('h1', {}, T('كل فكرة جُرّبت، وهل كسبت حق النظر إلى الفترة المقفلة', 'Every idea that was tried, and whether it earned a look at the kept-aside period')),
+      h('p', {}, T('السجل ملف صغير مستقل (user_data\\experiments.sqlite) يُحفظ في Git، فتراه على الحاسوب الآخر بعد الرفع. تؤخذ منه نسخة احتياطية قبل كل حكم.', 'The registry is a small file of its own (user_data\\experiments.sqlite) kept in Git, so the other computer sees it after a push. A backup of it is taken before every judgement.')),
+      h('div', { class: 'facts' }, tile(whole(kept.experiments), T('تجارب مسجّلة', 'Experiments on record')), tile(whole(kept.backups), T('نسخ احتياطية', 'Backups')),
+        look ? tile(whole(look.number), T('رقم النظرة التالية', 'Number of the next look')) : null, look ? tile(share2(look.chance), T('هامش الحظ فيها', 'Its room for luck')) : null)),
+    experimentsPane(),
+    h('section', {}, h('h2', {}, T('الأوامر التي لا زرّ لها هنا عمداً', 'The commands that have no key here, on purpose')),
+      h('ul', { class: 'status' },
+        h('li', {}, icon('sim'), h('div', {}, h('h3', {}, T('دراسة فكرة على فترة الدراسة وتسجيلها', 'Study an idea on the studied period and record it')), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\evaluate.ps1 --strategy AgentSlowTrend --change "what changed"'))),
+        h('li', {}, icon('lock'), h('div', {}, h('h3', {}, T('الحكم على الفترة المقفلة، مرة واحدة', 'Judge on the kept-aside period, once'), hint('look')),
+          h('p', { class: 'muted' }, T('يعرض الأمر الاستراتيجية ورقم النظرة وهامش الحظ، ولا يعمل حتى تكتب رقم التجربة مرة ثانية. تؤخذ نسخة احتياطية قبله.', 'The command shows the strategy, the number of the look and the room for luck, and does not run until you type the experiment number again. A backup is taken first.')),
+          h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\evaluate.ps1 --judge <number>'))),
+        h('li', {}, icon('book'), h('div', {}, h('h3', {}, T('حذف قرارات الاختبارات القديمة من السجل الكبير', 'Delete the decisions of old tests from the large journal')),
+          h('p', { class: 'muted' }, T('يبقي أحدث تشغيل لكل استراتيجية وكل قرارات التداول التجريبي، ويعرض ما سيحذفه قبل أن يحذف.', 'It keeps the newest run of every strategy and every decision of paper trading, and shows what it would delete before deleting.')),
+          h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\prune.ps1'))))),
+  ] };
+}
+
+function coverPane() {
+  const g = data.ground, coins = Object.entries(g.coins).filter(([, c]) => c), missing = Object.entries(g.coins).filter(([, c]) => !c);
+  const from = Math.min(...coins.map(([, c]) => c.first)), to = Math.max(...coins.map(([, c]) => c.last)), p = g.periods;
+  const at = (x) => `${(((x - from) / (to - from)) * 100).toFixed(2)}%`;
+  const part = (look, a, b) => b > a ? h('i', { class: look, style: `inset-inline-start:${at(a)};width:calc(${at(b)} - ${at(a)})` }) : null;
+  return h('section', {}, h('h2', {}, T('ما الذي تغطيه الشموع على هذا الحاسوب؟', 'What do the candles on this computer cover?')),
+    coins.length ? h('div', { class: 'cover' },
+      coins.map(([pair, c]) => {
+        const seenTo = p ? Math.min(p.cut, c.last) : c.last, seenFrom = p ? Math.max(p.first, c.first) : c.first;
+        return h('div', { class: 'coin' }, h('b', {}, h('bdi', {}, coin(pair))),
+          h('div', { class: 'span', role: 'img', 'aria-label': T(`${coin(pair)}: من ${dayYear(c.first)} إلى ${dayYear(c.last - HOUR)}`, `${coin(pair)}: ${dayYear(c.first)} to ${dayYear(c.last - HOUR)}`) },
+            part('warm', c.first, seenFrom), part('seen', seenFrom, seenTo), p ? part('kept', Math.max(p.cut, c.first), c.last) : null),
+          h('span', { class: c.gaps ? 'loss' : 'muted' }, T(`${whole(c.hours)} ساعة، `, `${whole(c.hours)} hours, `), c.gaps ? T(`${whole(c.gaps)} فجوة`, `${whole(c.gaps)} gaps`) : T('بلا فجوات', 'no gaps')));
+      }),
+      h('div', { class: 'axis', 'aria-hidden': 'true' }, h('span', {}), h('div', {}, h('span', { dir: 'auto' }, dayYear(from)), p ? h('span', { dir: 'auto' }, T(`خط الفصل ${dayYear(p.cut)}`, `The line ${dayYear(p.cut)}`)) : null, h('span', { dir: 'auto' }, dayYear(to - HOUR))), h('span', {})),
+      h('div', { class: 'wrap muted' }, h('span', { class: 'row' }, h('i', { class: 'sw', style: 'background:rgba(241,238,233,.2)' }), T('تمهيد للمؤشرات', 'Warm-up for the indicators')),
+        h('span', { class: 'row' }, h('i', { class: 'sw', style: 'background:#EC994B' }), T('فترة الدراسة', 'Studied period'), hint('studied')),
+        h('span', { class: 'row' }, h('i', { class: 'sw', style: 'background:#c8bbff' }), T('الفترة المقفلة', 'Kept-aside period'), hint('kept'))))
+      : null,
+    missing.length ? h('p', { class: 'alert' }, T(`لا شموع لهذه العملات: ${list(missing.map(([pair]) => coin(pair)))}. نزّلها بالأمر:`, `No candles for these coins: ${list(missing.map(([pair]) => coin(pair)))}. Download them with:`), h('code', { class: 'command' }, 'powershell -ExecutionPolicy Bypass -File scripts\\fetch.ps1')) : null,
+    g.why && !missing.length ? h('p', { class: 'alert' }, h('bdi', { dir: 'ltr' }, g.why)) : null,
+    g.prices ? h('p', { class: 'muted' }, T('بصمة الأسعار الآن: ', 'Fingerprint of the prices now: '), h('bdi', { dir: 'ltr' }, g.prices), '.', hint('mark'),
+      T(' الشموع من ملفات OKX العامة، دون أي مفتاح. لتنزيل أشهر أحدث: ', ' The candles come from OKX\'s public files, with no key. To download newer months: '), h('bdi', { dir: 'ltr' }, 'scripts\\fetch.ps1')) : null);
+}
+
+function marketView() {
+  const coins = Object.keys(data.ground.coins).map(coin);
+  return { nodes: [
+    h('section', { class: 'lede' }, h('p', { class: 'over' }, icon('candles'), T('السوق والأسعار', 'Market and prices')),
+      h('h1', {}, T(`${plural(coins.length, ['عملة واحدة', 'عملتان', 'عملات', 'عملة', 'عملة'], [])} بأسعار OKX الحقيقية، محفوظة على حاسوبك`, `${plural(coins.length, [], ['coin', 'coins'])} with real OKX prices, kept on your computer`)),
+      h('p', {}, T(`${list(coins)}. كل قياس واختبار في هذه الصفحة يقرأ من هذه الملفات فقط، دون إنترنت.`, `${list(coins)}. Every measurement and test on this page reads these files only, without the internet.`))),
+    coverPane(), marketPane(),
+  ].filter(Boolean) };
+}
+
+function wordsView() {
+  return { nodes: [
+    h('section', { class: 'lede' }, h('p', { class: 'over' }, icon('book'), T('المصطلحات', 'Glossary')),
+      h('h1', {}, T('كل كلمة في هذه الصفحة، بجملة بسيطة', 'Every word on this page, in a plain sentence')),
+      h('p', {}, T('وتجد علامة «?» بجانب كل مصطلح حيث يظهر، تشرحه في مكانه.', 'A "?" stands beside each term where it appears and explains it in place.'))),
+    h('section', {}, h('dl', { class: 'words' }, Object.values(WORDS).map(([term, text]) => h('div', {}, h('dt', {}, term), h('dd', {}, text))))),
+  ] };
+}
+
+const DRAW = { strategies: strategiesView, decisions: decisionsView, risk: riskView, experiments: experimentsView, market: marketView, words: wordsView };
 
 /* ---------- start ---------- */
 
@@ -807,44 +1312,92 @@ function message(...lines) {
   $('main').replaceChildren(h('div', { class: 'message', role: 'status' }, lines));
 }
 
-async function load(kind) {
+let enterTimer;
+function draw(entering) {
+  const main = $('main'), held = document.activeElement?.dataset?.k, scroll = window.scrollY;
+  watcher.disconnect();
+  redraws.clear();
+  raceBox = null;
+  rail();
+  topBar();
+  const { nodes, after } = DRAW[view]();
+  main.classList.toggle('enter', entering);
+  clearTimeout(enterTimer);
+  if (entering) enterTimer = setTimeout(() => main.classList.remove('enter'), 2800);
+  main.replaceChildren(...nodes);
+  main.setAttribute('aria-busy', 'false');
+  after?.();
+  if (entering) window.scrollTo(0, 0);
+  else {
+    window.scrollTo(0, scroll);
+    if (held) document.querySelector(`[data-k="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
+  }
+}
+
+/** What changes while somebody watches, painted without rebuilding the section. */
+function paintLive() {
+  if (!data) return;
+  topBar();
+  $('jobstrip')?.replaceWith(jobStrip());
+  for (const key of document.querySelectorAll('[data-k^="test:"]')) {
+    if (measuringNow()) key.setAttribute('aria-disabled', 'true'); else key.removeAttribute('aria-disabled');
+  }
+}
+
+async function state() {
+  const answer = await fetch(`/api/state${chosenRun ? `?run=${encodeURIComponent(chosenRun)}` : ''}`);
+  if (answer.status === 404 && chosenRun) { chosenRun = null; return state(); }
+  if (!answer.ok) throw new Error(answer.status);
+  return answer.json();
+}
+
+async function refresh(entering) {
   try {
-    const answer = await fetch(`/api/state?kind=${kind}`);
-    if (!answer.ok) throw new Error(answer.status);
-    data = await answer.json();
+    data = await state();
+    // Without a choice the page shows paper trading where it ran, then the baseline's measurement, then the newest run.
+    if (!chosenRun && !data.decisions.length && data.runs.length) {
+      chosenRun = (data.runs.find((x) => x.kind === 'dry_run') ?? data.runs.find((x) => x.strategy === data.strategies.baseline) ?? data.runs[0]).run;
+      data = await state();
+    }
   } catch {
     message(h('p', {}, T('لم تصل بيانات من برنامج اللوحة. تأكد أن نافذته ما زالت مفتوحة، ثم حدّث الصفحة.', 'No data came from the dashboard program. Check that its window is still open, then reload the page.')));
     return;
   }
-  const ok = !data.unsafe.length;
-  $('safe').replaceChildren(icon(ok ? 'gate' : 'no'), ok ? T('محاكاة فقط: لا مال حقيقي ولا مفاتيح', 'Simulation only: no real money, no keys') : T(`إعداد غير آمن: ${data.unsafe.join('، ')}`, `Unsafe settings: ${data.unsafe.join(', ')}`),
-    data.halted ? h('span', { class: 'halt' }, T('الشراء موقوف', 'Buying is off')) : '');
-  const kinds = segments(T('مصدر القرارات', 'Source of the decisions'), [['backtest', T('أسعار سابقة', 'Past prices')], ['dry_run', T('مباشر تجريبي', 'Live paper')]], kind, load);
-  [...kinds.children].forEach((key, i) => { key.disabled = !Object.values(data.available)[i]; });
-  kinds.id = 'kinds';
-  $('kinds').replaceWith(kinds);
-  if (!data.decisions.length) {
-    message(h('p', {}, T('لا قرارات مسجلة بعد. شغّل هذا الأمر في مجلد المشروع، ثم حدّث الصفحة:', 'No decisions recorded yet. Run this in the project folder, then reload the page:')),
-      h('code', {}, 'powershell -ExecutionPolicy Bypass -File scripts\\backtest.ps1 --strategy AgentStrategy'));
-    return;
-  }
-  watcher.disconnect();
-  redraws.clear();
-  const t = totals();
-  // Opens on a trade old enough to show what really happened after it.
-  const known = t.closed.findLast((d) => d.time + controls.hours * HOUR <= data.end);
-  selected = known ?? t.closed.at(-1) ?? data.decisions.at(-1);
-  $('main').replaceChildren(answerPane(t), ...flowPanes(t), totalPane(t), ...pricePanes(t), listPane(),
-    h('section', { class: 'detail', id: 'detail', tabindex: -1, 'aria-label': T('القرار المختار', 'The chosen decision') }), ...[marketPane()].filter(Boolean), experimentsPane(), limitsPane(t), statusPane());
-  $('main').setAttribute('aria-busy', 'false');
-  select(selected);
+  chosenRun = data.run ?? chosenRun;
+  live = { job: data.job, paper: data.paper };
+  draw(entering);
 }
 
-$('language').textContent = T('English', 'العربية');
+let pollTimer;
+async function poll() {
+  clearTimeout(pollTimer);
+  if (data && !document.hidden) {
+    try {
+      const found = await (await fetch('/api/live')).json(), was = live;
+      const key = (x) => JSON.stringify([x.job?.ended ?? 0, x.job?.done.length ?? 0, x.job?.started ?? 0, x.paper?.running, x.paper?.strategy, x.paper?.ended]);
+      live = found;
+      if (key(was) !== key(found)) await refresh(false); else paintLive();
+    } catch { /* the program stopped: the next press says so */ }
+  }
+  pollTimer = setTimeout(poll, measuringNow() ? 1200 : live.paper?.running ? 5000 : 9000);
+}
+
+function go() {
+  const wanted = location.hash.slice(1);
+  view = wanted in DRAW ? wanted : 'strategies';
+  if (data) { draw(true); $('main').focus({ preventScroll: true }); }
+}
+window.addEventListener('hashchange', go);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+$('language').append(icon('globe'), h('span', {}, T('English', 'العربية')));
 $('language').lang = T('en', 'ar');
 $('language').addEventListener('click', () => {
   try { localStorage.setItem('language', T('en', 'ar')); } catch { /* the choice lasts until reload */ }
   location.reload();
 });
-$('message').textContent = T('تُقرأ القرارات…', 'Reading the decisions…');
-load('backtest');
+$('side').setAttribute('aria-label', T('أقسام الصفحة', 'Sections of the page'));
+$('message').textContent = T('تُقرأ البيانات…', 'Reading the data…');
+go();
+rail();
+refresh(true).then(poll);

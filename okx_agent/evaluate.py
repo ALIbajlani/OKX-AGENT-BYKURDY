@@ -8,8 +8,10 @@ A result here says how a strategy behaved on past prices. It never says the stra
 
 import argparse
 import hashlib
+import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -17,7 +19,7 @@ import pandas as pd
 from freqtrade.exceptions import FreqtradeException
 from pandas import DataFrame, Timedelta, Timestamp
 
-from okx_agent import backtest, journal, lookahead, market_data, memory, regime, safety
+from okx_agent import backtest, basis, funding, journal, lookahead, market_data, memory, regime, safety
 from okx_agent.analyst import WINDOW
 from okx_agent.risk import load_limits
 
@@ -29,15 +31,32 @@ REDRAWS = 20000  # for the range of an average trade
 BEST = 3  # a gain that rests on this many trades is not a rule
 PARTS = 4  # a period is cut into this many equal stretches, to see whether a result holds through time
 PACKAGE = Path(__file__).parent
+# What every strategy's result rests on beside its own file: who proposes and who decides, how the market
+# is named, what a trade is taken to cost (backtest.py), and the readers of what is not a candle.
+SHARED = ("analyst.py", "risk.py", "gated.py", "regime.py", "backtest.py", "funding.py", "basis.py", "adviser.py")
 COST = float(backtest.COST)
 HOUR = Timedelta(hours=1)
+# Where the kept-aside period begins, once it is written down. Without the file the line is worked out
+# from the candles, and then every new month and every older one would move it across prices that
+# were studied or kept aside before.
+KEPT = safety.DEFAULT_CONFIG.parent / "kept_aside.json"
 
 
 def version(strategy_file: Path) -> str:
-    """Changes whenever the strategy, one it builds on, the gate, the analyst, the market labels or the limits change."""
-    parts = [*_sources(strategy_file), *(PACKAGE / name for name in ("analyst.py", "risk.py", "gated.py", "regime.py"))]
-    text = b"".join(path.read_bytes() for path in parts) + repr(load_limits()).encode()
+    """Changes whenever the strategy, one it builds on, the gate, the analyst, the market labels, the assumed
+    costs, a reader of funding, of swap prices or of the adviser, the limits or the configuration change."""
+    parts = [*_sources(strategy_file), *(PACKAGE / name for name in SHARED)]
+    text = b"".join(path.read_bytes() for path in parts) + repr(load_limits()).encode() + _settings()
     return hashlib.sha256(text).hexdigest()[:12]
+
+
+def _settings() -> bytes:
+    """What the configuration says about trading. A reformatted file is the same configuration."""
+    try:
+        config = json.loads(safety.DEFAULT_CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return b""
+    return json.dumps(config, sort_keys=True).encode()
 
 
 def _sources(strategy_file: Path) -> list[Path]:
@@ -56,6 +75,23 @@ def fingerprint(candles: dict[str, DataFrame]) -> str:
         columns = candles[pair][["date", "open", "high", "low", "close", "volume"]]
         mark.update(pair.encode() + columns.to_csv(index=False, date_format="%Y-%m-%dT%H:%M").encode())
     return mark.hexdigest()[:12]
+
+
+def sources(candles: dict[str, DataFrame]) -> str:
+    """The mark of everything a result was measured on: the candles, and what analysts read beside them.
+
+    Funding rates and swap prices come from other files than the candles. While none are there for
+    these pairs the mark is the candles' own, so a project without them is marked as before.
+    """
+    since = min(frame["date"].iloc[0] for frame in candles.values())
+    beside = [
+        {pair: found[found.index >= since] for pair in candles if len(found := load(pair))}
+        for load in (funding.load, basis.load)
+    ]
+    if not any(beside):
+        return fingerprint(candles)
+    marks = fingerprint(candles) + "".join(funding.fingerprint(found) for found in beside)
+    return hashlib.sha256(marks.encode()).hexdigest()[:12]
 
 
 def interval(profits: pd.Series) -> list[float] | None:
@@ -95,13 +131,27 @@ def periods(candles: dict[str, DataFrame]) -> tuple[Timestamp, Timestamp, Timest
     """
     start, last = market_data.unbroken(list(candles.values()))
     first = start + WINDOW * HOUR  # the analyst needs that much past, and it must be real
-    cut = (last - (last - first) * TEST_SHARE).floor("D")
+    cut = kept_from() or (last - (last - first) * TEST_SHARE).floor("D")
     if cut - first < MIN_TRAIN or last - cut < MIN_TEST:
         raise ValueError(
             f"the candles cover too little time: {(last - first).days} days after the first"
             f" {WINDOW} hours, and at least {(MIN_TRAIN + MIN_TEST).days * 10 // 7} are needed"
         )
     return first, cut, last
+
+
+def kept_from() -> Timestamp | None:
+    """The midnight at which the kept-aside period begins, when user_data/kept_aside.json writes it down."""
+    if not KEPT.exists():
+        return None
+    try:
+        cut = Timestamp(json.loads(KEPT.read_text(encoding="utf-8"))["from"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"{KEPT.name} does not say where the kept-aside period begins: {error!r}") from None
+    cut = cut.tz_localize("UTC") if cut.tzinfo is None else cut.tz_convert("UTC")
+    if cut != cut.floor("D"):
+        raise ValueError(f"{KEPT.name}: the kept-aside period begins at a midnight (UTC), not at {cut}")
+    return cut
 
 
 def measure(
@@ -203,13 +253,25 @@ def run(
     return memory.record(strategy, code, prices, change, train, kept, found, parent)
 
 
-def judge(number: int, *, data: Path | None = None, instruments: Path = backtest.INSTRUMENTS) -> dict:
-    """Opens the kept-aside period for one studied idea. It happens once, and the result stands."""
+def judge(
+    number: int, *, data: Path | None = None, instruments: Path = backtest.INSTRUMENTS,
+    confirm: Callable[[dict, int], bool] | None = None,
+) -> dict:  # fmt: skip
+    """Opens the kept-aside period for one studied idea. It happens once, and the result stands.
+
+    `confirm` is asked last, when nothing else stands in the way, with the experiment and the number
+    of the look. Unless it answers yes, nothing is opened and nothing is written.
+    """
     found = memory.experiments().get(number)
     if found is None:
         raise ValueError(f"there is no experiment {number}")
     if memory.judged(found):
         raise ValueError(f"experiment {number} has already been judged, and its result stands")
+    if memory.opened(found):
+        raise ValueError(
+            f"the kept-aside period was opened for experiment {number} on {found['test']['opened'][:10]}, and the"
+            " look was cut short. It was a look all the same. Study the idea again to judge it"
+        )
     if found["verdict"] != "may_look":
         raise ValueError(
             f"experiment {number} has not earned a look at the kept-aside period. {WORDS[found['verdict']]}"
@@ -230,9 +292,15 @@ def judge(number: int, *, data: Path | None = None, instruments: Path = backtest
                 " and its result stands"
             )
     look = memory.looks(found["test"]["first"], found["test"]["last"], code) + 1
+    if confirm is not None and not confirm(found, look):
+        raise ValueError(f"not confirmed. The kept-aside period stays closed for experiment {number}")
+    # Written down before a single price of the period is read: a look that is cut short was a look.
+    memory.opening(number)
     trades = _trades(strategy, cut, last, data, instruments)
     test = measure(trades, candles, cut, last, load_limits().max_stake)
-    test |= {"bar": bar(trades["profit_abs"], look), "chance": memory.chance(look)}
+    # After slippage, as every other number of the result: a bar from the profits before it lies too high.
+    slipped = trades["profit_abs"] - backtest.slippage(trades, candles)
+    test |= {"bar": bar(slipped, look), "chance": memory.chance(look)}
     return memory.judge(number, test, verdict(found["train"], test))
 
 
@@ -246,16 +314,18 @@ def _prepared(strategy: str, data: Path | None) -> tuple[dict[str, DataFrame], t
         for pair, frame in candles.items()
     }
     strategy_file = safety.DEFAULT_CONFIG.parent / "strategies" / f"{strategy}.py"
-    return candles, (first, cut, last), version(strategy_file), fingerprint(candles)
+    return candles, (first, cut, last), version(strategy_file), sources(candles)
 
 
-def _trades(strategy: str, start: Timestamp, end: Timestamp, data: Path | None, instruments: Path) -> DataFrame:
-    """The simulated trades of one period, decided on nothing outside it."""
+def _trades(
+    strategy: str, start: Timestamp, end: Timestamp, data: Path | None, instruments: Path, label: str = "experiment"
+) -> DataFrame:
+    """The simulated trades of one period, decided on nothing outside it. `label` names the run in the journal."""
     # Freqtrade reads "from this second up to that second".
     window = f"{int(start.timestamp())}-{int((end + HOUR).timestamp())}"
     options = ["--strategy", strategy, "--timerange", window, "--export", "none", "--cache", "none"]
     options += ["--datadir", str(data)] if data else []
-    journal.label = "experiment"
+    journal.label = label
     try:
         return backtest.run(options, instruments).all_bt_content[strategy]["results"]
     finally:
@@ -309,7 +379,8 @@ def report(found: dict, before: dict | None = None) -> str:
     for name in ("train", "test"):
         part = found[name]
         if "trades" not in part:
-            lines.append(f"  {name:5} {part['first'][:10]} to {part['last'][:10]}: kept aside and still closed")
+            state = "opened, and the look was cut short" if "opened" in part else "kept aside and still closed"
+            lines.append(f"  {name:5} {part['first'][:10]} to {part['last'][:10]}: {state}")
             continue
         lines.append(
             f"  {name:5} {part['first'][:10]} to {part['last'][:10]}: {part['trades']} trades,"
@@ -398,6 +469,25 @@ def ahead(found: dict) -> str:
     )
 
 
+def asked(found: dict, look: int, read: Callable[[str], str] = input) -> bool:
+    """Shows what opening the kept-aside period would spend, and opens it only for the number typed again."""
+    kept = found["test"]
+    print(
+        f"About to open the kept-aside period, {kept['first'][:10]} to {kept['last'][:10]}.\n"
+        f"  Strategy:    {found['strategy']}\n"
+        f"  Experiment:  {found['id']}: {found['change']}\n"
+        f"  Look number: {look} at that period\n"
+        f"  Room for luck: {memory.chance(look):.2%} (the first look gets {memory.chance(1):.2%})\n"
+        "It happens once. The result cannot be taken back or measured again, and every idea judged"
+        " after it needs a clearer gain."
+    )
+    try:
+        typed = read(f"Type the number of the experiment again ({found['id']}) to open it, or press Enter to leave it closed: ")
+    except EOFError:  # nobody is there to answer
+        return False
+    return typed.strip() == str(found["id"])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--strategy", default="AgentStrategy")
@@ -413,7 +503,10 @@ def main() -> int:
             print(report(found), end="\n\n")
         return 0
     try:
-        found = judge(wanted.judge) if wanted.judge else run(wanted.strategy, wanted.change, wanted.parent)
+        if wanted.judge is not None:
+            found = judge(wanted.judge, confirm=asked)
+        else:
+            found = run(wanted.strategy, wanted.change, wanted.parent)
     except (FileNotFoundError, ValueError, FreqtradeException) as error:
         print(f"STOPPED: {error}")
         return 1

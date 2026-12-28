@@ -317,7 +317,7 @@ def stored(folder):
 
 def allow(number):
     """Lets an idea through the gate by hand, where a test needs the step after it."""
-    db = sqlite3.connect(journal.JOURNAL)
+    db = sqlite3.connect(journal.EXPERIMENTS)
     db.execute("UPDATE experiments SET verdict='may_look' WHERE id=?", (number,))
     db.commit()
     db.close()

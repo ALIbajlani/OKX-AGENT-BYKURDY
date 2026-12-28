@@ -94,7 +94,7 @@ def test_the_version_follows_the_strategy_files_it_builds_on(tmp_path, monkeypat
     # The shared gate and the market labels are part of every strategy's version.
     package = tmp_path / "package"
     package.mkdir()
-    for name in ("analyst.py", "risk.py", "gated.py", "regime.py"):
+    for name in evaluate.SHARED:
         (package / name).write_text(f"# {name}\n")
     monkeypatch.setattr(evaluate, "PACKAGE", package)
     seen = [evaluate.version(child)]

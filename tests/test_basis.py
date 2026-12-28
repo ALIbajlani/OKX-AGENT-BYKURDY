@@ -103,7 +103,9 @@ def test_the_report_names_the_months_without_a_swap_and_prints_no_basis(tmp_path
     assert basis.main() == 0
     said = capsys.readouterr().out
     assert "Counted from 2026-01-01 00:00 UTC" in said and "COMPLETE" in said
-    # But an hour that every coin has, and the swap lacks, still counts.
+    # But an hour that every coin has, and the swap lacks, still counts. The import never takes away an hour
+    # it stored before, so the swap's stored candles go first.
     write(raw, "ethswap.csv", hours(range(1, 3), 50.0, "ETH-USDT-SWAP"))
+    (target / "futures" / "ETH_USDT_USDT-1h-futures.feather").unlink()
     import_folder(raw, target)
     assert basis.main() == 1 and "1 hours of the coin have no swap candle: 2026-01 (1)" in capsys.readouterr().out

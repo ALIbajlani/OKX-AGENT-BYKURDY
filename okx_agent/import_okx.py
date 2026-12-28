@@ -1,6 +1,7 @@
 """Turns OKX candle files (.csv or .zip) in user_data/data/okx_raw into Freqtrade data.
 
-Every run rebuilds the 1h candles from all raw files, which are never changed.
+Every run rebuilds the 1h candles from all raw files, which are never changed. An hour that was stored
+before and that the raw files no longer cover stays as it was: an import never makes the history shorter.
 Candles of a perpetual swap (BTC-USDT-SWAP) are kept apart, in Freqtrade's folder for futures: they are
 never a pair to trade, only what `basis` compares the coin with.
 Other OKX downloads in the folder (trades, order books, funding rates) are left alone.
@@ -120,9 +121,12 @@ def _hourly(instrument: str, frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def import_folder(
-    raw: Path = RAW, target: Path = OKX_DATA, skipped: list[str] | None = None
+    raw: Path = RAW, target: Path = OKX_DATA, skipped: list[str] | None = None, held: dict[str, int] | None = None
 ) -> dict[str, pd.DataFrame]:
-    """`skipped` receives the names of the files that are not candles. A swap comes back under Freqtrade's name for it."""
+    """`skipped` receives the names of the files that are not candles. A swap comes back under Freqtrade's name for it.
+
+    `held` receives, by pair, how many stored hours were kept because no raw file covers them any more.
+    """
     skipped = [] if skipped is None else skipped
     frames = [_normalise(name, frame) for name, frame in _csv_files(raw, skipped)]
     if not frames:
@@ -136,6 +140,14 @@ def import_folder(
     result = {}
     for instrument, candles in hourly.items():
         pair, market = _market(instrument)
+        # A raw file that is gone (too large to copy, on the other computer) must not cost its hours:
+        # fewer hours would move the periods of the evaluation. Where both have an hour, the raw files decide.
+        stored = handler.ohlcv_load(pair, "1h", candle_type=market, fill_missing=False, drop_incomplete=False, warn_no_data=False)
+        lost = stored[~stored["date"].isin(candles["date"])] if len(stored) else stored
+        if len(lost):
+            candles = pd.concat([lost[candles.columns], candles]).sort_values("date").reset_index(drop=True)
+            if held is not None:
+                held[pair] = len(lost)
         handler.ohlcv_store(pair, "1h", candles, market)
         result[pair] = candles
     return result
@@ -143,9 +155,17 @@ def import_folder(
 
 def main() -> int:
     skipped: list[str] = []
+    held: dict[str, int] = {}
     try:
-        result = import_folder(skipped=skipped)
-    except (FileNotFoundError, ValueError) as error:
+        result = import_folder(skipped=skipped, held=held)
+    except FileNotFoundError as error:
+        if any(OKX_DATA.glob("*-1h.feather")):
+            # Candles that were downloaded, or whose raw files stayed on the other computer, are used as they are.
+            print(f"Nothing to import ({error}) The stored candles stay as they are.")
+            return 0
+        print(f"STOPPED: {error}")
+        return 1
+    except ValueError as error:
         print(f"STOPPED: {error}")
         return 1
     for pair, candles in result.items():
@@ -154,6 +174,8 @@ def main() -> int:
         print(f"{pair}: {len(candles)} hours, {first:%Y-%m-%d} to {last:%Y-%m-%d}, {missing} missing")
         for start, end in gaps(candles):
             print(f"    no candles from {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC")
+        if pair in held:
+            print(f"    {held[pair]} of these hours were stored before and are in no raw file now. They were kept as they were")
     if skipped:
         print(f"Ignored {len(skipped)} files that are not candles, such as {skipped[0]}")
     return 0

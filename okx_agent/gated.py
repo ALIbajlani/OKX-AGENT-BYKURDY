@@ -16,11 +16,18 @@ from pandas import DataFrame, Series
 
 from okx_agent import journal, regime, safety
 from okx_agent.analyst import WINDOW
-from okx_agent.risk import ClosedTrade, load_limits, review, room, silent, stop, stopped
+from okx_agent.risk import ClosedTrade, Verdict, load_limits, review, room, silent, stop, stopped
 
 
 logger = logging.getLogger(__name__)
 STRATEGIES = safety.DEFAULT_CONFIG.parent / "strategies"
+# What Python itself writes into every class. Anything else a strategy defines beside its analysts is a
+# change to the gate, also a method with two underscores: an __init__ of its own could loosen the limits.
+PYTHONS_OWN = {
+    "__module__", "__qualname__", "__doc__", "__firstlineno__", "__static_attributes__", "__annotations__",
+    "__annotate__", "__annotate_func__", "__annotations_cache__", "__abstractmethods__", "__parameters__",
+    "__orig_bases__", "__dict__", "__weakref__",
+}  # fmt: skip
 
 
 class GatedStrategy(IStrategy):
@@ -65,8 +72,10 @@ class GatedStrategy(IStrategy):
         self.hour, self.held, self.asked = None, set(), set()
         mode = self.dp.runmode if self.dp else RunMode.OTHER
         self.live, self.started = mode == RunMode.DRY_RUN, datetime.now(UTC)
-        run = "dry_run" if self.live else f"{journal.label or mode.value} {self.started:%F %T.%f}"
-        self.journals = {analyst.name: journal.Journal(run, analyst.name) for analyst in self.team}
+        # Every strategy has a paper-trading run of its own, so two of them never share decisions.
+        name = type(self).__name__
+        run = f"{journal.LIVE} {name}" if self.live else f"{journal.label or mode.value} {self.started:%F %T.%f}"
+        self.journals = {analyst.name: journal.Journal(run, analyst.name, strategy=name) for analyst in self.team}
         self.journal = self.journals[self.team[0].name]
         if self.live:
             self.journal.period(self.started)
@@ -154,6 +163,10 @@ class GatedStrategy(IStrategy):
                 logger.exception("%s, and the risk layer could not be asked about it", where)
                 journal.incident("journal", f"{where}, and the risk layer could not be asked about it: {error!r}")
                 continue
+            if verdict.approved and len(held) >= self.limits.max_open_trades:
+                # Every seat was taken when the hour began, and one came free in it only after the engine
+                # had dropped the signal. As things stand now nothing is in the way, but then the seats were.
+                verdict = Verdict(False, ("too many open trades",))
             if verdict.approved:
                 # No limit stood in the way. A purchase that did not happen is never written as approved.
                 journal.incident("journal", f"{where}, and no limit explains why")
@@ -260,7 +273,7 @@ def ungated(name: str) -> list[str]:
         return [f"{name} is not built on GatedStrategy, so its purchases would not pass the risk gate"]
     reasons = []
     for part in found.__mro__[: found.__mro__.index(GatedStrategy)]:
-        changed = sorted(key for key in vars(part) if not key.startswith(("__", "_abc_")) and key != "analysts")
+        changed = sorted(key for key in vars(part) if key not in PYTHONS_OWN | {"analysts"} and not key.startswith("_abc_"))
         reasons += [f"{part.__name__} changes {key}, which only GatedStrategy may define" for key in changed]
     return reasons + ([] if found.analysts else [f"{name} names no analyst"])
 

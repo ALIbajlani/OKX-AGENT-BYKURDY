@@ -21,7 +21,7 @@ STOP = USER_DATA / "STOP"  # the kill switch: while this file exists, nothing is
 @dataclass(frozen=True)
 class Limits:
     # A pair joins only after `python -m okx_agent.join` answers SAME: a shorter history would move the kept-aside period.
-    pairs: tuple[str, ...] = ("BTC/USDT", "ETH/USDT", "SHIB/USDT")
+    pairs: tuple[str, ...] = ("BTC/USDT", "ETH/USDT", "SHIB/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT")
     min_confidence: float = 0.8
     max_stake: float = 50.0  # USDT in one trade
     max_open_trades: int = 2

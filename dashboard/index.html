@@ -13,7 +13,7 @@
 <svg hidden aria-hidden="true">
   <symbol id="i-candles" viewBox="0 0 24 24"><path d="M7 3v4m0 9v5M4 7h6v9H4zM17 3v3m0 7v8M14 6h6v7h-6z"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
-  <symbol id="i-gate" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6zM8.500 12l2.500 2.500 4.500-5"/></symbol>
+  <symbol id="i-gate" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6zM8.500 12l2.500 2.500 4.500-5"/></symbol>
   <symbol id="i-sim" viewBox="0 0 24 24"><path d="M9 3h6m-5 0v6L4.500 19a1.500 1.500 0 0 0 1.300 2h12.400a1.500 1.500 0 0 0 1.300-2L14 9V3M7.500 15h9"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2zM9 8h6m-6 4h6"/></symbol>
   <symbol id="i-yes" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
@@ -21,13 +21,28 @@
   <symbol id="i-win" viewBox="0 0 24 24"><path d="M12 5l8 14H4z" fill="currentColor"/></symbol>
   <symbol id="i-loss" viewBox="0 0 24 24"><path d="M12 19L4 5h16z" fill="currentColor"/></symbol>
   <symbol id="i-wait" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.500v13l10.500-6.500z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.500" y="6.500" width="11" height="11" rx="1.500"/></symbol>
+  <symbol id="i-test" viewBox="0 0 24 24"><path d="M4 19h16M6.500 15l3.500-4 3 2.500 4.500-6.500"/><circle cx="17.500" cy="7" r="1.600"/></symbol>
+  <symbol id="i-all" viewBox="0 0 24 24"><path d="M4 6h10M4 12h16M4 18h7"/><path d="M17 16.500l2 2 3-4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.500v.100"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.500 3 14.500 0 18M12 3c-3 3.500-3 14.500 0 18"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4m0 1h11l-2.500 4 2.500 4H6"/></symbol>
 </svg>
-<header class="bar">
-  <p class="brand">OKX Agent AI</p>
-  <p class="safe" id="safe"></p>
-  <div class="seg" id="kinds" role="group"></div>
-  <button type="button" class="key" id="language"></button>
-</header>
-<main id="main" aria-busy="true"><p class="message" id="message" role="status"></p></main>
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="shell">
+  <nav class="side" id="side">
+    <p class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span><span>OKX Agent AI</span></p>
+    <ul id="nav"></ul>
+    <div class="foot" id="foot"></div>
+    <button type="button" class="key quiet" id="language"></button>
+  </nav>
+  <div class="stage">
+    <header class="top" id="top"></header>
+    <main id="main" aria-busy="true" tabindex="-1"><p class="message" id="message" role="status"></p></main>
+  </div>
+</div>
 </body>
 </html>

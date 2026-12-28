@@ -77,12 +77,21 @@ def test_replay_refuses_unknown_questions(filled, bad):
     assert filled[0].get("/api/replay", params=bad).status_code in (404, 422)
 
 
-def test_the_page_is_read_only_and_answers_this_computer_only(filled):
+def test_the_page_answers_this_computer_only_and_acts_for_its_own_page_only(filled):
     page, _ = filled
     assert dashboard.HOST == "127.0.0.1"
     assert page.get("/api/state", headers={"host": "evil.example"}).status_code == 400
-    for route in dashboard.app.routes:
-        assert set(getattr(route, "methods", None) or {"GET"}) <= {"GET", "HEAD"}
+    # Three keys do something, and the question to OKX. Everything else only reads.
+    acting = {
+        route.path for route in dashboard.app.routes if not set(getattr(route, "methods", None) or {"GET"}) <= {"GET", "HEAD"}
+    }
+    assert acting == {"/api/test", "/api/paper", "/api/okx"}
+    for path in sorted(acting):
+        # A page of another website, a form, and a request that is no JSON are all turned away before anything runs.
+        assert page.post(path, json={}, headers={"origin": "http://evil.example"}).status_code == 403
+        assert page.post(path, json={}, headers={"sec-fetch-site": "cross-site"}).status_code == 403
+        assert page.post(path, data={"strategy": "*"}).status_code == 403
+        assert page.get(path).status_code in (404, 405)
     for path in ("/../user_data/ui.local.json", "/%2e%2e/user_data/config.json"):
         assert page.get(path).status_code == 404
 
@@ -121,7 +130,7 @@ def test_an_unreachable_okx_is_reported(page, monkeypatch):
         raise OSError
 
     monkeypatch.setattr(dashboard.urllib.request, "urlopen", refuse)
-    assert page.get("/api/okx").json() == {"reachable": False}
+    assert page.post("/api/okx", json={}).json() == {"reachable": False}
 
 
 def test_an_older_journal_gains_the_new_column_and_keeps_its_rows(tmp_path):

@@ -49,6 +49,9 @@ def violations(config: dict[str, Any]) -> list[str]:
         found.append("trading_mode must be 'spot'")
     if config.get("force_entry_enable"):
         found.append("force_entry_enable must be false")
+    # The gate check reads user_data/strategies. A strategy of the same name loaded from elsewhere would pass it unread.
+    if config.get("strategy_path") or config.get("recursive_strategy_search"):
+        found.append("strategy_path and recursive_strategy_search must be empty: strategies load from user_data/strategies only")
 
     exchange = config.get("exchange") or {}
     if exchange.get("name") != "okx":

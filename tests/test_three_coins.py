@@ -1,4 +1,4 @@
-"""A third coin joins the same two seats and the same limits; it does not bring a seat of its own."""
+"""Every coin after the second joins the same two seats and the same limits; none brings a seat of its own."""
 
 import json
 import sqlite3
@@ -14,7 +14,8 @@ from okx_agent.risk import Limits
 
 def test_the_configuration_trades_exactly_the_pairs_of_the_limits():
     assert tuple(safety.effective_config()["exchange"]["pair_whitelist"]) == Limits.pairs
-    assert "SHIB/USDT" in Limits.pairs and len(set(Limits.pairs)) == len(Limits.pairs) == 3
+    assert {"SHIB/USDT", "SOL/USDT", "XRP/USDT", "DOGE/USDT"} <= set(Limits.pairs)
+    assert len(set(Limits.pairs)) == len(Limits.pairs) == 6
 
 
 def world(tmp_path, prices):
@@ -52,18 +53,19 @@ def test_three_coins_that_move_as_one_share_two_seats_and_one_limit_on_money(tmp
     db.row_factory = sqlite3.Row
     rows = db.execute("SELECT * FROM decisions ORDER BY id").fetchall()
     db.close()
-    first, second, third = Limits.pairs
-    # All three rise in the same hours. The first two in the list take the seats, and the third never trades.
+    first, second, *others = Limits.pairs
+    # All of them rise in the same hours. The first two in the list take the seats, and the others never trade.
     assert set(trades["pair"]) == {first, second} and len(trades) == len([row for row in rows if row["approved"]]) > 0
     within_the_limits(trades)
     # Coins that move together are one bet, with its own smaller limit.
     for moment in sorted(set(trades["open_date"])):
         held = trades[(trades["open_date"] <= moment) & (trades["close_date"] > moment)]
         assert held["stake_amount"].sum() <= Limits.max_linked_exposure + 1e-6
-    # The simulator turns the third coin away before the gate is asked. The journal still has a line for
+    # The simulator turns the other coins away before the gate is asked. The journal still has a line for
     # each time: as many as the simulator counted, every one refused in the risk layer's own words.
-    left_out = [row for row in rows if row["pair"] == third]
-    assert len(left_out) == content["rejected_signals"] > 0 and not [row for row in rows if not row["approved"] and row["pair"] != third]
+    left_out = [row for row in rows if row["pair"] in others]
+    assert {row["pair"] for row in left_out} == set(others)
+    assert len(left_out) == content["rejected_signals"] > 0 and not [row for row in rows if not row["approved"] and row["pair"] not in others]
     for row in left_out:
         assert not row["approved"] and "too many open trades" in row["risk_reasons"].split("; ") and row["action"] == "buy"
         hour = pd.Timestamp(row["candle"]) + pd.Timedelta(hours=1)
@@ -81,5 +83,5 @@ def test_the_third_coin_trades_when_a_seat_is_free(tmp_path):
         return usual.assign(open=1000.0, close=1000.0, high=1000.5, low=999.5)
 
     trades, rows = ran("AgentSlowTrend", *world(tmp_path, prices))
-    assert set(trades["pair"]) == set(Limits.pairs[1:]) and (trades["pair"] == Limits.pairs[2]).sum() > 0
+    assert set(trades["pair"]) == set(Limits.pairs[1:3]) and (trades["pair"] == Limits.pairs[2]).sum() > 0
     within_the_limits(trades)

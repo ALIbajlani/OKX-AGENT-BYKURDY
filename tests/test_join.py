@@ -72,7 +72,7 @@ def test_a_pair_with_too_little_history_is_refused_with_the_reason():
 def test_the_command_reads_the_local_candles_and_changes_nothing(tmp_path, monkeypatch, capsys):
     folder = tmp_path / "okx"
     folder.mkdir()
-    for pair, candles in (pairs() | {"SOL/USDT": long(), "ADA/USDT": long().iloc[300:]}).items():
+    for pair, candles in (pairs() | {"LTC/USDT": long(), "ADA/USDT": long().iloc[300:]}).items():
         get_datahandler(folder, "feather").ohlcv_store(pair, "1h", candles, CandleType.SPOT)
     before = sorted((path.name, path.stat().st_mtime_ns) for path in folder.iterdir())
 
@@ -80,13 +80,13 @@ def test_the_command_reads_the_local_candles_and_changes_nothing(tmp_path, monke
         monkeypatch.setattr(sys, "argv", ["join", *names])
         return join.main(folder), capsys.readouterr().out
 
-    code, said = asked("SOL/USDT")
-    assert code == 0 and said.splitlines()[-1].startswith("SAME: with SOL/USDT")
+    code, said = asked("LTC/USDT")
+    assert code == 0 and said.splitlines()[-1].startswith("SAME: with LTC/USDT")
     code, said = asked("ADA/USDT")
     assert code == 1 and said.splitlines()[-1] == "REFUSED: ADA/USDT would move the periods. Nothing was changed."
     # One pair that would move the line refuses the whole request.
-    code, said = asked("SOL/USDT", "ADA/USDT")
-    assert code == 1 and "REFUSED: SOL/USDT, ADA/USDT" in said and "ADA/USDT needs every hour" in said and "SOL/USDT needs" not in said
+    code, said = asked("LTC/USDT", "ADA/USDT")
+    assert code == 1 and "REFUSED: LTC/USDT, ADA/USDT" in said and "ADA/USDT needs every hour" in said and "LTC/USDT needs" not in said
     code, said = asked("DOT/USDT")
     assert code == 1 and said.startswith("REFUSED: No local OKX candles for DOT/USDT")
     assert asked("BTC/USDT") == (0, "BTC/USDT: already among the pairs.\n") and asked()[0] == 1
