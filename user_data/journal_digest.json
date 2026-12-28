@@ -1,0 +1,199 @@
+{
+ "incidents": [
+  {
+   "source": "safety",
+   "time": "2026-12-28T09:51:57+00:00",
+   "what": "api_server.password must have at least 16 characters"
+  }
+ ],
+ "journal_bytes": 10039296,
+ "line": "2026-05-19T00:00:00+00:00",
+ "made": "2026-12-28T16:42:49+00:00",
+ "paper": [],
+ "strategies": {
+  "basis-trend-v1": {
+   "approved": 62,
+   "closed": 62,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "backtest",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 15.07852254,
+   "proposals": 366,
+   "refusals": {
+    "confidence too low": 184,
+    "linked pairs together over the limit": 47,
+    "stake above what this market allows": 17,
+    "the market moves too little to cover costs": 48,
+    "too many open trades": 156
+   },
+   "refused": 304,
+   "run": "backtest 2026-12-27 22:20:16.712176",
+   "unfilled": 0
+  },
+  "committee-v1": {
+   "approved": 56,
+   "closed": 56,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 14.99886319,
+   "proposals": 150,
+   "refusals": {
+    "confidence too low": 54,
+    "stake above what this market allows": 8,
+    "the market moves too little to cover costs": 48
+   },
+   "refused": 94,
+   "run": "experiment 2026-12-27 16:23:00.375288",
+   "unfilled": 0
+  },
+  "funding-trend-v1": {
+   "approved": 55,
+   "closed": 55,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "backtest",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 17.10738409,
+   "proposals": 138,
+   "refusals": {
+    "confidence too low": 45,
+    "stake above what this market allows": 8,
+    "the market moves too little to cover costs": 48
+   },
+   "refused": 83,
+   "run": "backtest 2026-12-27 17:40:41.194184",
+   "unfilled": 0
+  },
+  "regime-trend-v1": {
+   "approved": 62,
+   "closed": 62,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 7.8636033,
+   "proposals": 105,
+   "refusals": {
+    "cooling down after a loss": 4,
+    "stake above what this market allows": 3,
+    "the market moves too little to cover costs": 36
+   },
+   "refused": 43,
+   "run": "experiment 2026-12-27 15:33:36.570554",
+   "unfilled": 0
+  },
+  "rules-v1": {
+   "approved": 285,
+   "closed": 285,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": -27.08658389,
+   "proposals": 1870,
+   "refusals": {
+    "confidence too low": 1139,
+    "cooling down after a loss": 671,
+    "stake above what this market allows": 139,
+    "the market moves too little to cover costs": 362
+   },
+   "refused": 1585,
+   "run": "experiment 2026-12-27 15:32:42.811268",
+   "unfilled": 0
+  },
+  "rules-v2": {
+   "approved": 72,
+   "closed": 72,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "backtest",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 19.36700326,
+   "proposals": 268,
+   "refusals": {
+    "linked pairs together over the limit": 57,
+    "stake above what this market allows": 11,
+    "the market moves too little to cover costs": 48,
+    "too many open trades": 165,
+    "total exposure over the limit": 20
+   },
+   "refused": 196,
+   "run": "backtest 2026-12-27 22:21:51.868557",
+   "unfilled": 0
+  },
+  "rules-v2-4h": {
+   "approved": 59,
+   "closed": 59,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "backtest",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 8.16746035,
+   "proposals": 88,
+   "refusals": {
+    "stake above what this market allows": 4,
+    "the market moves too little to cover costs": 25
+   },
+   "refused": 29,
+   "run": "backtest 2026-12-27 18:19:16.471138",
+   "unfilled": 0
+  },
+  "squeeze-breakout-v1": {
+   "approved": 132,
+   "closed": 132,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "backtest",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": -10.8484333,
+   "proposals": 217,
+   "refusals": {
+    "cooling down after a loss": 27,
+    "stake above what this market allows": 15,
+    "the market moves too little to cover costs": 43
+   },
+   "refused": 85,
+   "run": "backtest 2026-12-27 15:38:19.224029",
+   "unfilled": 0
+  },
+  "time-exit-v1": {
+   "approved": 64,
+   "closed": 64,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "backtest",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 13.713212,
+   "proposals": 132,
+   "refusals": {
+    "cooling down after a loss": 3,
+    "stake above what this market allows": 8,
+    "the market moves too little to cover costs": 58
+   },
+   "refused": 68,
+   "run": "backtest 2026-12-27 17:58:20.296845",
+   "unfilled": 0
+  },
+  "trail-exit-v1": {
+   "approved": 66,
+   "closed": 66,
+   "first": "2025-02-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 10.09697935,
+   "proposals": 126,
+   "refusals": {
+    "cooling down after a loss": 4,
+    "stake above what this market allows": 8,
+    "the market moves too little to cover costs": 48
+   },
+   "refused": 60,
+   "run": "experiment 2026-12-27 17:56:56.254152",
+   "unfilled": 0
+  }
+ }
+}
