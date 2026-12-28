@@ -681,7 +681,7 @@ proposal --> refused  --> recorded with its reasons
 
 | الاسم | الوظيفة |
 |---|---|
-| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (658) |
+| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (661) |
 | `dashboard.ps1` | اللوحة |
 | `ui.ps1` | FreqUI |
 | `backtest.ps1 --strategy AgentSlowTrend --timerange 20240117-20260519` | اختبار على فترة الدراسة |
@@ -691,6 +691,7 @@ proposal --> refused  --> recorded with its reasons
 | `lookahead.ps1 --strategy X` | فحص النظر إلى المستقبل |
 | `redecide.ps1` | يعيد قرارات آخر تشغيل على القواعد الست عشرة من الحقائق المكتوبة بجانبها. مع `--decision d-…` يروي قصة قرار واحد |
 | `calibration.ps1 --strategy X` | هل تقول ثقة المحلل شيئاً عن نتائج صفقاته؟ |
+| `overlap.ps1` | هل المحللون آراء مختلفة أم رأي واحد يتكرر؟ |
 | `overfit.ps1` | كم من أفضل نتيجة سببه أننا اخترناها من بين عدة استراتيجيات؟ |
 | `market.ps1` | صورة السوق |
 | `start.ps1 -Strategy AgentSlowTrend` | تداول تجريبي مباشر |
@@ -733,6 +734,7 @@ OKX-AGENT-BYKURDY/
 |   |-- journal.py            decisions, runs, incidents
 |   |-- redecide.py           a recorded decision, decided again from its facts
 |   |-- calibration.py        stated confidence against results
+|   |-- overlap.py            how much analysts propose the same purchases
 |   |-- overfit.py            walk forward, and the luck of picking the best
 |   |-- memory.py             experiments, and room left for luck
 |   |-- evaluate.py           study and judge
@@ -764,7 +766,7 @@ OKX-AGENT-BYKURDY/
 |-- dashboard/                the page itself (HTML, CSS, JS)
 |-- docs/                     AUDIT.md (defects), LAB-NOTEBOOK.md (history)
 |-- scripts/                  the commands above
-'-- tests/                    658 tests
+'-- tests/                    661 tests
 ```
 
 </div>
