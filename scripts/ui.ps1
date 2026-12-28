@@ -6,8 +6,9 @@ $options = $configs | ForEach-Object { '--config', $_ }
 Push-Location $root
 try {
     & $python -m okx_agent.ui_setup
-    # Only the current Windows user may read the login.
-    icacls.exe user_data\ui.local.json /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
+    # Only the current Windows user may read the login. By SID: a name equal to the computer's name means the computer.
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    icacls.exe user_data\ui.local.json /inheritance:r /grant:r "*${me}:F" | Out-Null
     if ($LASTEXITCODE) { Write-Host 'FAILED: could not protect the login file'; exit 1 }
     & $python -m okx_agent.safety $configs
     if ($LASTEXITCODE) { exit 1 }
