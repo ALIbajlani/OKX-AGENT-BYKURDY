@@ -1364,7 +1364,7 @@ async function refresh(entering) {
     return;
   }
   chosenRun = data.run ?? chosenRun;
-  live = { job: data.job, paper: data.paper };
+  live = { ...live, job: data.job, paper: data.paper };
   draw(entering);
 }
 
@@ -1390,6 +1390,12 @@ function go() {
 window.addEventListener('hashchange', go);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
+$('frequi').append(icon('out'), h('span', {}, T('افتح FreqUI', 'Open FreqUI')));
+$('frequi').title = T('تفتح في تبويب جديد', 'Opens in a new tab');
+$('frequi').addEventListener('click', () => {
+  if (live.frequi === false) say(T('FreqUI متوقفة. شغّل scripts\\ui.ps1 ثم اضغط الزر مرة أخرى.', 'FreqUI is not running. Start scripts\\ui.ps1, then press this again.'));
+  else window.open('http://127.0.0.1:8080', '_blank', 'noopener');
+});
 $('language').append(icon('globe'), h('span', {}, T('English', 'العربية')));
 $('language').lang = T('en', 'ar');
 $('language').addEventListener('click', () => {

@@ -6,6 +6,7 @@ It never opens the kept-aside period, never touches a limit, and holds no key of
 """
 
 import json
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -34,6 +35,7 @@ from okx_agent.risk import Limits, load_limits
 PAGE = Path(__file__).parent.parent / "dashboard"
 ROOT = PAGE.parent
 HOST, PORT = "127.0.0.1", 8090
+FREQUI_PORT = 8080  # where scripts/ui.ps1 opens FreqUI
 OWN = {f"http://{HOST}:{PORT}", f"http://localhost:{PORT}"}
 TARGETS, HOURS = (0.05, 0.10, 0.15), (24, 72, 168)
 ROUND_TRIP = 2 * float(COST)
@@ -283,10 +285,19 @@ def _next_look(experiments: list[dict]) -> dict | None:
     return {"number": number, "chance": memory.chance(number)}
 
 
+def frequi_runs() -> bool:
+    """Whether something answers where FreqUI opens. The page may not ask by itself: it may only speak to this server."""
+    try:
+        with socket.create_connection((HOST, FREQUI_PORT), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
 @app.get("/api/live")
 def live() -> dict:
-    """What changes while somebody watches: the measurement under way and the state of paper trading."""
-    return {"job": measuring.status(), "paper": paper.status()}
+    """What changes while somebody watches: the measurement under way, paper trading, and whether FreqUI is open."""
+    return {"job": measuring.status(), "paper": paper.status(), "frequi": frequi_runs()}
 
 
 class Wanted(BaseModel):

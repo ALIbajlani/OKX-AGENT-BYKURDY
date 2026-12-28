@@ -1,3 +1,4 @@
+import socket
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -131,6 +132,13 @@ def test_an_unreachable_okx_is_reported(page, monkeypatch):
 
     monkeypatch.setattr(dashboard.urllib.request, "urlopen", refuse)
     assert page.post("/api/okx", json={}).json() == {"reachable": False}
+
+
+def test_the_page_knows_whether_frequi_runs(page, monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        monkeypatch.setattr(dashboard, "FREQUI_PORT", listening.getsockname()[1])
+        assert page.get("/api/live").json()["frequi"] is True
+    assert page.get("/api/live").json()["frequi"] is False
 
 
 def test_an_older_journal_gains_the_new_column_and_keeps_its_rows(tmp_path):

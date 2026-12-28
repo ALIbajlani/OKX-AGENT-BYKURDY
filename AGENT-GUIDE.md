@@ -619,6 +619,8 @@ proposal --> refused  --> recorded with its reasons
 | الفائدة | مقارنة الاستراتيجيات، ولماذا قرر الوكيل كذا | رسوم وجداول Freqtrade |
 | تغيّر شيئاً؟ | تختبر الاستراتيجيات وتبدأ التداول التجريبي وتوقفه. لا تفتح الفترة المقفلة ولا تغيّر حدود المخاطر | تعرض النتائج المحفوظة. زر **Start backtest** يحتاج OKX |
 
+**زر «افتح FreqUI»** في الشريط الجانبي للوحة يفتحها في تبويب جديد. إذا كانت متوقفة يخبرك أن تشغّل `ui.ps1`، ولا يشغّلها بنفسه.
+
 **آلة الزمن** في اللوحة: تعيد 10,000 مستقبل محتمل لأي قرار من الأسعار التي سبقته، وتقارنها بما حدث. هي محاكاة للشرح، **ولا يستخدمها الوكيل في قراراته**.
 
 ---
@@ -629,7 +631,7 @@ proposal --> refused  --> recorded with its reasons
 
 | الاسم | الوظيفة |
 |---|---|
-| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (365) |
+| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (366) |
 | `dashboard.ps1` | اللوحة |
 | `ui.ps1` | FreqUI |
 | `backtest.ps1 --strategy AgentSlowTrend --timerange 20240117-20260519` | اختبار على فترة الدراسة |
@@ -706,7 +708,7 @@ OKX-AGENT-BYKURDY/
 |-- dashboard/                the page itself (HTML, CSS, JS)
 |-- docs/                     AUDIT.md (defects), LAB-NOTEBOOK.md (history)
 |-- scripts/                  the commands above
-'-- tests/                    365 tests
+'-- tests/                    366 tests
 ```
 
 </div>
