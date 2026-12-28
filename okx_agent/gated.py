@@ -6,8 +6,12 @@ of a trade, the stop loss or the journal, and `python -m okx_agent.gated <Strate
 
 import importlib
 import logging
+import os
+import re
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from freqtrade.enums import RunMode
 from freqtrade.persistence import Trade
@@ -21,6 +25,8 @@ from okx_agent.risk import ClosedTrade, Verdict, load_limits, review, room, sile
 
 logger = logging.getLogger(__name__)
 STRATEGIES = safety.DEFAULT_CONFIG.parent / "strategies"
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")  # a strategy is named like its file: no dot, no path
+LOADING = threading.Lock()  # the dashboard asks from several threads, and loading changes what Python remembers
 # What Python itself writes into every class. Anything else a strategy defines beside its analysts is a
 # change to the gate, also a method with two underscores: an __init__ of its own could loosen the limits.
 PYTHONS_OWN = {
@@ -262,13 +268,31 @@ class GatedStrategy(IStrategy):
 
 def ungated(name: str) -> list[str]:
     """Why a strategy may not trade, even with pretend money. Empty when it only names its analysts."""
-    sys.path.insert(0, str(STRATEGIES))
-    try:
-        found = getattr(importlib.import_module(name), name, None)
-    except ImportError as error:
-        return [f"{name} cannot be loaded: {error}"]
-    finally:
-        sys.path.remove(str(STRATEGIES))
+    file = STRATEGIES / f"{name}.py"
+    if not NAME.fullmatch(name) or not file.is_file():
+        return [f"{name} cannot be loaded: {STRATEGIES.name} holds no strategy file of that name"]
+    with LOADING:
+        # What is judged is the file as it stands now, because that is what Freqtrade loads in a process of
+        # its own. Python would hand back what an earlier check loaded: a program that stays open (the
+        # dashboard) once went on calling a strategy gated after its file had been changed.
+        folder = os.path.normcase(STRATEGIES.resolve())
+        for key, module in list(sys.modules.items()):
+            origin = getattr(module, "__file__", None)
+            if origin and os.path.normcase(os.path.dirname(os.path.abspath(origin))) == folder:
+                del sys.modules[key]
+        if name in sys.modules:
+            return [f"{name} cannot be loaded: Python has another module of that name, so the file would not be the one judged"]
+        importlib.invalidate_caches()
+        sys.path.insert(0, str(STRATEGIES))
+        try:
+            loaded = importlib.import_module(name)
+        except ImportError as error:
+            return [f"{name} cannot be loaded: {error}"]
+        finally:
+            sys.path.remove(str(STRATEGIES))
+    if Path(getattr(loaded, "__file__", None) or "").resolve() != file.resolve():
+        return [f"{name} cannot be loaded: Python found another module of that name instead of {file.name}"]
+    found = getattr(loaded, name, None)
     if not (isinstance(found, type) and issubclass(found, GatedStrategy) and found is not GatedStrategy):
         return [f"{name} is not built on GatedStrategy, so its purchases would not pass the risk gate"]
     reasons = []

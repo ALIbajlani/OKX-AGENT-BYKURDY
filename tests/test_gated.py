@@ -42,6 +42,26 @@ def test_a_strategy_that_changes_the_gate_is_refused(tmp_path, monkeypatch, caps
     monkeypatch.delitem(sys.modules, "Sly", raising=False)
 
 
+def test_the_check_reads_the_file_as_it_is_now_and_no_other_module(tmp_path, monkeypatch):
+    clean = (
+        "from okx_agent.analyst import RuleAnalyst\nfrom okx_agent.gated import GatedStrategy\n\n\n"
+        "class Sly(GatedStrategy):\n    analysts = (RuleAnalyst,)\n"
+    )
+    (tmp_path / "Sly.py").write_text(clean)
+    monkeypatch.setattr(gated, "STRATEGIES", tmp_path)
+    monkeypatch.delitem(sys.modules, "Sly", raising=False)
+    assert gated.ungated("Sly") == []
+    # A program that stays open (the dashboard) checks again after the file changed: the earlier answer must not come back.
+    (tmp_path / "Sly.py").write_text(clean + "    stoploss = -0.5\n")
+    assert gated.ungated("Sly") == ["Sly changes stoploss, which only GatedStrategy may define"]
+    # A name is a strategy file of the strategies folder, or nothing: no other module is loaded or judged for it.
+    for name in ("json", "os.path", "okx_agent.gated", "..\\Sly", "Sly.py", ""):
+        assert gated.ungated(name)[0].startswith(f"{name} cannot be loaded"), name
+    (tmp_path / "sys.py").write_text(clean.replace("Sly", "sys"))
+    assert gated.ungated("sys")[0].startswith("sys cannot be loaded")
+    monkeypatch.delitem(sys.modules, "Sly", raising=False)
+
+
 def test_the_check_names_what_it_passed(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["gated", "AgentStrategy", "AgentSlowTrend"])
     assert gated.main() == 0
