@@ -45,7 +45,7 @@ def data(tmp_path):
 
 
 def test_honest_strategies_pass_and_nothing_reaches_the_journal(data, instruments):  # noqa: F811
-    for strategy in ("EmaCrossDemo", "AgentStrategy"):
+    for strategy in ("AgentSlowTrend", "AgentStrategy"):
         found = lookahead.check(strategy, data=data, instruments=instruments)
         assert found["enough"] and not found["looks_ahead"], found
         assert found["changed"] == {"entries": 0, "exits": 0, "columns": []}
@@ -157,5 +157,6 @@ def test_the_gate_puts_the_whole_proposal_beside_the_candles_for_the_check_to_co
     monkeypatch.setattr(lookahead.LookaheadAnalysis, "start", lambda self, progress: (seen.append(self), start(self, progress))[1])
     lookahead.check("AgentStrategy", data=data, instruments=instruments)
     frame = next(iter(seen[0].full_varHolder.indicators.values()))
-    said = [name for name in frame.columns if name.startswith("said ")]
-    assert said and frame[said[0]].str.match(r"^[0-9.]+ \[").all()
+    names = {name.split(" ")[0] for name in frame.columns}
+    assert {"proposal", "confidence", "evidence"} <= names
+    assert frame["confidence rules-v1"].between(0, 1).all() and frame["evidence rules-v1"].str.startswith("[").all()

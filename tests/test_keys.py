@@ -118,7 +118,7 @@ def test_paper_trading_is_always_started_as_a_dry_run_with_files_of_its_own():
     assert "user_data/paper-$Strategy.sqlite" in script and "freqtrade-$Strategy.log" in script and "--dry-run" in script
 
 
-def test_a_start_is_refused_with_its_reason_and_the_refusal_is_written_down(logs):
+def test_a_start_is_refused_with_its_reason_and_the_refusal_is_written_down(logs, plain):
     def never(*_, **__):
         raise AssertionError("nothing may be started")
 
@@ -126,8 +126,8 @@ def test_a_start_is_refused_with_its_reason_and_the_refusal_is_written_down(logs
         paper.start("AgentSlowTrend", check_okx=lambda: False, launch=never)
     with pytest.raises(paper.Refused, match="no strategy called"):
         paper.start("../config", check_okx=lambda: True, launch=never)
-    with pytest.raises(paper.Refused, match="GatedStrategy"):
-        paper.start("EmaCrossDemo", check_okx=lambda: True, launch=never)
+    with plain() as outside, pytest.raises(paper.Refused, match="GatedStrategy"):
+        paper.start(outside, check_okx=lambda: True, launch=never)
     found = incidents()
     assert [source for source, _ in found] == ["paper trading"] * 3
     assert "AgentSlowTrend was not started: OKX is not reachable" in found[0][1]

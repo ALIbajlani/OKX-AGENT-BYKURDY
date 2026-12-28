@@ -414,8 +414,7 @@ def test_the_cost_of_a_question_is_taken_from_the_answers_of_the_way_in_use(monk
 def test_gated_strategies_define_nothing_but_their_analysts_after_the_new_safeguards():
     # The safeguards were added to GatedStrategy itself: no strategy file had to change, and each still passes.
     for file in sorted(gated.STRATEGIES.glob("*.py")):
-        if file.stem != "EmaCrossDemo":
-            assert gated.ungated(file.stem) == [], file.stem
+        assert gated.ungated(file.stem) == [], file.stem
 
 
 # --- what a configuration may not change behind the gate's back -------------------------------------------

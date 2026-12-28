@@ -5,6 +5,7 @@ reaches a new high of the week, and leaves when the wave turns. In the 70 hours 
 ETH from hour 6 and BTC from hour 14, and sells both near the end (hours 57 and 64).
 """
 
+import contextlib
 import sys
 import tempfile
 from pathlib import Path
@@ -181,20 +182,20 @@ def test_the_rehearsal_leaves_the_journal_the_switch_and_the_trades_as_it_found_
         ({"kill": 20}, 20, NAME, "not an hour of this rehearsal"),
         ({"silence": 4}, 20, NAME, "not an hour of this rehearsal"),
         (None, 0, NAME, "at least one hour"),
-        (None, 20, "EmaCrossDemo", "not built on GatedStrategy"),
+        (None, 20, "Plain", "not built on GatedStrategy"),
         (None, 400, NAME, "too few"),
     ],
 )
-def test_a_rehearsal_that_cannot_be_played_says_why_before_anything_starts(tmp_path, events, hours, strategy, reason):
+def test_a_rehearsal_that_cannot_be_played_says_why_before_anything_starts(tmp_path, plain, events, hours, strategy, reason):
     data, before = stored(tmp_path, 20), state()
-    with pytest.raises(ValueError, match=reason):
+    with plain() if strategy == "Plain" else contextlib.nullcontext(), pytest.raises(ValueError, match=reason):
         rehearse.run(strategy, hours=hours, data=data, events=events)
     assert state() == before
     with pytest.raises(FileNotFoundError, match="No 1h candles"):
         rehearse.run(NAME, hours=20, data=tmp_path / "nothing")
 
 
-def test_the_drill_presses_the_switch_where_a_purchase_is_proposed_and_prints_the_protocol(tmp_path, monkeypatch, capsys):
+def test_the_drill_presses_the_switch_where_a_purchase_is_proposed_and_prints_the_protocol(tmp_path, monkeypatch, capsys, plain):
     monkeypatch.setattr(rehearse, "OKX_DATA", stored(tmp_path, 24))
     buying = rehearse.buying_hours(NAME, 24)
     assert buying[0] == 6 and 14 in buying
@@ -206,9 +207,10 @@ def test_the_drill_presses_the_switch_where_a_purchase_is_proposed_and_prints_th
     assert code == 0, lines
     assert lines[0] == f"STAGE {NAME} hour 1/24" and lines[-2].startswith(f"DONE {NAME}: 24 hours rehearsed") and lines[-1] == "REHEARSAL OK"
     assert sum(line.startswith("EVENT hour ") for line in lines) == 5 and sum(line.startswith("OK ") for line in lines) == 15
-    monkeypatch.setattr(sys, "argv", ["rehearse", "--strategy", "EmaCrossDemo"])
-    assert rehearse.main() == 1
-    assert capsys.readouterr().out.splitlines()[-1].startswith("REHEARSAL FAILED: EmaCrossDemo is not built on GatedStrategy")
+    with plain() as outside:
+        monkeypatch.setattr(sys, "argv", ["rehearse", "--strategy", outside])
+        assert rehearse.main() == 1
+    assert capsys.readouterr().out.splitlines()[-1].startswith("REHEARSAL FAILED: Plain is not built on GatedStrategy")
 
 
 # --- What the rehearsal found in the gate (okx_agent/gated.py) the first time it ran. Each was a defect of the live

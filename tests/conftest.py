@@ -1,12 +1,56 @@
 import socket
+import sys
 import urllib.request
+from contextlib import contextmanager
 
 import pytest
 
-from okx_agent import adviser, compare, evaluate, journal, live_feed, paper, risk
+from okx_agent import adviser, compare, evaluate, gated, journal, live_feed, paper, risk
 
 
 LOCAL = {None, "", "localhost", "127.0.0.1", "::1", "0.0.0.0", "::"}
+
+PLAIN = """from freqtrade.strategy import IStrategy
+
+
+class Plain(IStrategy):
+    INTERFACE_VERSION = 3
+    timeframe = "1h"
+    can_short = False
+    startup_candle_count = 400
+    minimal_roi = {}
+    stoploss = -0.05
+
+    def populate_indicators(self, dataframe, metadata):
+        return dataframe
+
+    def populate_entry_trend(self, dataframe, metadata):
+        return dataframe
+
+    def populate_exit_trend(self, dataframe, metadata):
+        return dataframe
+"""
+
+
+@pytest.fixture
+def plain(tmp_path, monkeypatch):
+    """A strategy that buys without asking the risk layer. The project keeps none, so the tests bring their own.
+
+    `with plain() as name:` makes its folder the strategies folder for as long as the block lasts.
+    """
+    folder = tmp_path / "outside the gate"
+    folder.mkdir()
+    (folder / "Plain.py").write_text(PLAIN)
+
+    @contextmanager
+    def planted():
+        with monkeypatch.context() as patch:
+            patch.setattr(gated, "STRATEGIES", folder)
+            patch.delitem(sys.modules, "Plain", raising=False)
+            yield "Plain"
+        sys.modules.pop("Plain", None)
+
+    return planted
 
 
 @pytest.fixture(autouse=True)

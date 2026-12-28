@@ -14,7 +14,7 @@ from okx_agent.risk import Limits
 
 
 sys.path.append(str(safety.DEFAULT_CONFIG.parent / "strategies"))
-from EmaCrossDemo import EmaCrossDemo  # noqa: E402
+from EmaCrossDemo import EmaCrossAnalyst  # noqa: E402
 
 
 def invented_candles(hours=1500):
@@ -53,14 +53,17 @@ def test_backtest_runs_offline_and_charges_costs(tmp_path, instruments, monkeypa
         raise AssertionError("the backtest tried to use the network")
 
     monkeypatch.setattr("socket.getaddrinfo", no_network)
+    from test_agent import noisy_candles  # that file reads this one, so it is read here and not at the top
+
     data = tmp_path / "okx"
     data.mkdir()
     for pair in Limits.pairs:
-        get_datahandler(data, "feather").ohlcv_store(pair, "1h", invented_candles(), CandleType.SPOT)
+        # Prices with noise in them: behind the gate, a line as smooth as the other invented one is never bought.
+        get_datahandler(data, "feather").ohlcv_store(pair, "1h", noisy_candles(), CandleType.SPOT)
 
-    options = ["--strategy", "EmaCrossDemo", "--datadir", str(data), "--export", "none", "--cache", "none"]
+    options = ["--strategy", "AgentStrategy", "--datadir", str(data), "--export", "none", "--cache", "none"]
     done = backtest.run(options, instruments)
-    trades = done.all_bt_content["EmaCrossDemo"]["results"]
+    trades = done.all_bt_content["AgentStrategy"]["results"]
 
     assert len(trades) > 0 and not trades["is_short"].any()
     cost = float(backtest.COST)
@@ -73,19 +76,21 @@ def test_missing_instruments_file_says_what_to_do(tmp_path):
         backtest.run(["--strategy", "EmaCrossDemo"], tmp_path / "none.json")
 
 
-def test_strategy_never_uses_future_candles():
-    strategy, full = EmaCrossDemo({}), invented_candles()
-
-    def signals(frame):
-        frame = strategy.populate_indicators(frame.copy(), {})
-        return strategy.populate_exit_trend(strategy.populate_entry_trend(frame, {}), {})
-
-    whole = signals(full)
-    assert whole["enter_long"].sum() > 0 and whole["exit_long"].sum() > 0
+def test_the_demos_analyst_proposes_at_the_crosses_and_reads_only_the_last_400_hours():
+    analyst, full = EmaCrossAnalyst(), invented_candles()
+    said = {end: analyst.propose("BTC/USDT", full[:end]) for end in range(400, 1500)}
+    bought = [p for p in said.values() if p.action == "buy"]
+    sold = [p for p in said.values() if p.action == "sell"]
+    assert bought and sold and len(bought) < 40 and len(sold) < 40  # a cross is one hour, not a state that lasts
+    for p in bought:
+        e = p.evidence
+        assert p.confidence == 0.8 and e["ema20"] > e["ema50"] and e["ema20_before"] <= e["ema50_before"] and e["close"] > e["ema200"]
+    for p in sold:
+        assert p.evidence["ema20"] <= p.evidence["ema50"] and p.evidence["ema20_before"] > p.evidence["ema50_before"]
+    # What it says of an hour depends on the 400 hours before it and on nothing else: not on later hours, not on earlier ones.
     for end in range(600, 1500, 90):
-        cut = signals(full[:end])
-        columns = [c for c in ("ema20", "ema50", "ema200", "enter_long", "exit_long") if c in cut]
-        pd.testing.assert_frame_equal(cut[columns], whole[columns][:end])
+        assert analyst.propose("BTC/USDT", full[end - 400 : end]) == said[end]
+    assert analyst.propose("BTC/USDT", full[:399]).action == "hold"
 
 
 def test_a_saved_result_is_never_handed_back_in_place_of_a_run(instruments):

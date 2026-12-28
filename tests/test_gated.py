@@ -12,11 +12,11 @@ from okx_agent import gated, safety
 ROOT = safety.DEFAULT_CONFIG.parent.parent
 
 
-def test_every_strategy_but_the_demo_goes_through_the_gate():
+def test_every_strategy_goes_through_the_gate_and_one_that_does_not_is_refused(plain):
     names = sorted(path.stem for path in gated.STRATEGIES.glob("*.py"))
-    refused = {name: gated.ungated(name) for name in names if gated.ungated(name)}
-    assert set(refused) == {"EmaCrossDemo"} and len(names) > 1
-    assert refused["EmaCrossDemo"] == ["EmaCrossDemo is not built on GatedStrategy, so its purchases would not pass the risk gate"]
+    assert len(names) > 1 and {name: gated.ungated(name) for name in names if gated.ungated(name)} == {}
+    with plain() as name:
+        assert gated.ungated(name) == ["Plain is not built on GatedStrategy, so its purchases would not pass the risk gate"]
     assert gated.ungated("NoSuchStrategy")[0].startswith("NoSuchStrategy cannot be loaded")
 
 
@@ -68,12 +68,13 @@ def test_the_check_names_what_it_passed(monkeypatch, capsys):
     assert capsys.readouterr().out.count("GATED: every purchase of") == 2
 
 
-def test_the_demo_refuses_to_trade_even_with_pretend_money():
+def test_the_demo_is_behind_the_gate_now_and_its_stop_is_the_gates():
+    # It was a plain strategy that refused to trade because nothing checked its purchases. Now the gate does.
+    assert gated.ungated("EmaCrossDemo") == []
     config = safety.effective_config() | {"strategy": "EmaCrossDemo", "user_data_dir": safety.DEFAULT_CONFIG.parent}
-    for mode in (RunMode.DRY_RUN, RunMode.LIVE):
-        with pytest.raises(Exception, match="comparison on past prices only"):
-            StrategyResolver.load_strategy(config | {"runmode": mode})
-    assert StrategyResolver.load_strategy(config | {"runmode": RunMode.BACKTEST}).stoploss == -0.05
+    loaded = StrategyResolver.load_strategy(config | {"runmode": RunMode.BACKTEST})
+    assert isinstance(loaded, gated.GatedStrategy) and loaded.stoploss == -0.05
+    assert [analyst.name for analyst in loaded.analysts] == ["ema-cross-v1"]
 
 
 def test_paper_trading_starts_only_after_the_gate_check():

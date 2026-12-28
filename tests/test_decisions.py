@@ -14,7 +14,7 @@ from test_agent import run_agent  # noqa: F401
 from test_backtest import instruments  # noqa: F401
 from test_safeguards import BUY, NOW, Feed, ask, strategy
 
-from okx_agent import backtest, calibration, compare, evaluate, journal, lookahead, market_data, overfit, redecide
+from okx_agent import backtest, calibration, compare, evaluate, gated, journal, lookahead, market_data, overfit, redecide
 from okx_agent.analyst import WINDOW, Proposal
 from okx_agent.risk import ClosedTrade, Limits, Verdict, account, decide, read_back, review, written
 
@@ -359,13 +359,15 @@ def test_only_strategies_that_could_be_picked_are_picked_from(monkeypatch):
     one = {"data": "p", "version": "v", "weeks": weeks, "train": {"trades": 9}}
     trials = {
         "AgentSlowTrend": one, "AgentStrategy": one | {"weeks": weeks[::-1]}, "RegimeTrend": one | {"weeks": [0.2] * 80},
-        "EmaCrossDemo": one, "AdviserTrend": one | {"train": {"trades": 0}}, "SlowTrend4h": one | {"data": "other prices"},
+        "Plain": one, "AdviserTrend": one | {"train": {"trades": 0}}, "SlowTrend4h": one | {"data": "other prices"},
     }  # fmt: skip
+    asked = gated.ungated  # "Plain" stands for a strategy outside the gate: the project keeps none
+    monkeypatch.setattr(gated, "ungated", lambda name: ["Plain is not built on GatedStrategy"] if name == "Plain" else asked(name))
     monkeypatch.setattr(compare, "current", lambda name: "v" if name != "RegimeTrend" else "newer")
     found = overfit.of_trials(trials)
     assert found["picking"]["strategies"] == ["AgentSlowTrend", "AgentStrategy", "RegimeTrend"]
-    assert set(found["left_out"]) == {"EmaCrossDemo", "AdviserTrend", "SlowTrend4h"} and found["measured_on_older_code"] == ["RegimeTrend"]
+    assert set(found["left_out"]) == {"Plain", "AdviserTrend", "SlowTrend4h"} and found["measured_on_older_code"] == ["RegimeTrend"]
     assert [part["part"] for part in found["walk_forward"]["AgentSlowTrend"]] == [2, 3, 4]
-    assert "left out: EmaCrossDemo, it does not trade through the risk gate" in overfit.report(found)
+    assert "left out: Plain, it does not trade through the risk gate" in overfit.report(found)
     with pytest.raises(ValueError, match="no trial yet"):
         overfit.of_trials({})

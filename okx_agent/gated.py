@@ -51,6 +51,11 @@ class GatedStrategy(IStrategy):
 
     INTERFACE_VERSION = 3
     analysts: tuple[type, ...] = ()  # the first one that proposes a purchase gets the trade, and closes it
+    # False: the first purchase the engine asks about takes the seat, and the first analyst of the team the trade.
+    # True: where more purchases could be made than seats are free, the better ones go first (see _ahead), and of
+    # two analysts that want the same coin the surer one gets the trade. It can only make a purchase step aside:
+    # nothing the risk layer refuses is bought because of it.
+    compares = False
     timeframe = "1h"
     can_short = False
     process_only_new_candles = True
@@ -136,6 +141,8 @@ class GatedStrategy(IStrategy):
         # Candles that had not arrived when the engine asked about them, and the hour the journal was last swept in.
         self.late: set[tuple] = set()
         self.swept = None
+        # Purchases that stepped aside for better ones (only where the strategy compares): (pair, candle) -> those pairs.
+        self.aside: dict[tuple, set[str]] = {}
         # What decided in this run, for whoever reads its decisions later: the code and the limits.
         # A mark that cannot be worked out is left empty: it describes the run and decides nothing.
         self.marks, self.ranked = {"code": _code(name)}, set()
@@ -235,7 +242,7 @@ class GatedStrategy(IStrategy):
         traded = dataframe["volume"].rolling(WINDOW).min() > 0
         gapless = ((span == timedelta(hours=WINDOW - 1)) & traded).tolist()
         for analyst in self.team:
-            actions, said = [], []
+            actions, sure, said = [], [], []
             for end in range(1, len(dataframe) + 1):
                 # The analyst is handed only the past, so it cannot look ahead.
                 seen = dataframe.iloc[max(0, end - WINDOW) : end]
@@ -248,11 +255,13 @@ class GatedStrategy(IStrategy):
                 self.proposals[analyst.name][pair, proposal.candle] = proposal
                 self.complete[pair, proposal.candle] = gapless[end - 1]
                 actions.append(proposal.action)
-                said.append(f"{proposal.confidence!r} {sorted(proposal.evidence.items(), key=repr)!r}")
+                sure.append(_sure(proposal))
+                said.append(repr(sorted(proposal.evidence.items(), key=repr)))
             dataframe[f"proposal {analyst.name}"] = Series(actions, index=dataframe.index)
             # The gate reads the confidence, and some exits read the evidence. They stand beside the candles so
-            # that the look-ahead check compares them as well: nothing else reads this column.
-            dataframe[f"said {analyst.name}"] = Series(said, index=dataframe.index)
+            # that the look-ahead check compares them as well.
+            dataframe[f"confidence {analyst.name}"] = Series(sure, index=dataframe.index, dtype=float)
+            dataframe[f"evidence {analyst.name}"] = Series(said, index=dataframe.index)
         # What the gate needs to know about the market. It is worked out here, not by an analyst.
         dataframe["condition"], dataframe["reach"] = regime.label(dataframe), regime.reach(dataframe)
         market = dataframe.set_index("date")[["condition", "reach"]]
@@ -287,9 +296,7 @@ class GatedStrategy(IStrategy):
             # A pair that was held is not bought again, and what the gate was asked is on record.
             if pair in held or (pair, candle) in asked:
                 continue
-            # The first analyst that proposes a purchase is the one that would have got the trade.
-            proposals = (self.proposals[analyst.name].get((pair, candle)) for analyst in self.team)
-            found = next(((a, p) for a, p in zip(self.team, proposals, strict=True) if p and p.action == "buy"), None)
+            found = self._chosen(pair, candle)  # the analyst that would have got the trade
             if not found:
                 continue
             analyst, proposal = found
@@ -306,7 +313,12 @@ class GatedStrategy(IStrategy):
                 # had dropped the signal. As things stand now nothing is in the way, but then the seats were.
                 verdict = Verdict(False, ("too many open trades",))
                 facts["seats_were_taken"] = True  # so that the rules, asked again from these facts, answer the same
-            if verdict.approved:
+            if verdict.approved and (pair, candle) in self.aside:
+                # It stepped aside for purchases worth more, and they were not made: the engine never asked
+                # about them, or they were refused after all. A seat stayed empty for the hour, and it is said.
+                rivals = ", ".join(sorted(self.aside[pair, candle]))
+                journal.incident("journal", f"{pair}: the purchase of {candle:%F %H:%M} stepped aside for {rivals}, and when the hour was over a seat was still free", self.patience)
+            elif verdict.approved:
                 # No limit stood in the way. A purchase that did not happen is never written as approved.
                 journal.incident("journal", f"{where}, and no limit explains why", self.patience)
             else:
@@ -322,10 +334,77 @@ class GatedStrategy(IStrategy):
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         dataframe["enter_tag"] = ""
+        best = Series(-1.0, index=dataframe.index)  # the confidence of the analyst named so far
         for analyst in self.team:
-            wanted = (dataframe[f"proposal {analyst.name}"] == "buy") & (dataframe["enter_tag"] == "")
+            buys = dataframe[f"proposal {analyst.name}"] == "buy"
+            wanted = buys & (dataframe["enter_tag"] == "")
+            if self.compares:
+                sure = dataframe[f"confidence {analyst.name}"].fillna(-1.0)
+                wanted |= buys & (sure > best)  # surer than the one before it: as sure is not enough
+                best = best.mask(wanted, sure)
             dataframe.loc[wanted, ["enter_long", "enter_tag"]] = (1, analyst.name)
         return dataframe
+
+    def _chosen(self, pair: str, candle: datetime):
+        """The analyst whose purchase of this candle is the one put to the gate, with its proposal. None: nobody buys.
+
+        The first of the team that proposes it. A strategy that compares takes the surest, and of two as sure the first.
+        """
+        found = [(a, p) for a in self.team if (p := self.proposals[a.name].get((pair, candle))) and p.action == "buy"]
+        if not found:
+            return None
+        return max(found, key=lambda one: _sure(one[1])) if self.compares else found[0]
+
+    def _worth(self, proposal, holding: list) -> tuple[float, float]:
+        """What one purchase is compared to another by: how sure its analyst is, then how much the risk layer would let it take.
+
+        The second number is the risk layer's own (risk.room): more in a calm market, less in a wild one, and less
+        beside open trades of pairs that move with it. Fixed before anything was measured, and nothing was tried against it.
+        """
+        return _sure(proposal), float(room(self.limits, *self._facts(proposal.pair, proposal.candle, holding)))
+
+    def _ahead(self, proposal, now: datetime, holding: list) -> list[str]:
+        """The pairs whose purchase goes before this one, where there are not seats enough for all of them. Else none.
+
+        Counted are the purchases of the same candle that are worth more, that the risk layer would approve as
+        things stand, and that have not been asked about yet in this hour. With as many of them as free seats,
+        or more, this purchase steps aside. It does so once for each of them: the engine may never ask about a
+        purchase (a pair it has locked, a signal it dropped), and asked again in the same hour this one no
+        longer waits for it.
+        """
+        held, mine, ahead = {trade.pair for trade in holding}, self._worth(proposal, holding), []
+        waited = self.aside.get((proposal.pair, proposal.candle), ())
+        for pair in self.market:
+            if pair == proposal.pair or pair in held or pair in waited or (pair, proposal.candle) in self.asked:
+                continue
+            found = self._chosen(pair, proposal.candle)
+            if not found:
+                continue
+            try:
+                theirs = self._worth(found[1], holding)
+            except KeyError:
+                continue  # its candle has not arrived: it cannot be bought, so it stands before nobody
+            if theirs > mine:
+                stake = self._stake(pair, proposal.candle, holding, self.limits.max_stake)
+                if self._judged(found[1], stake, now, holding)[0].approved:
+                    ahead.append(pair)
+        return ahead if len(ahead) >= self.limits.max_open_trades - len(holding) else []
+
+    def _steps_aside(self, tag: str, proposal, ahead: list[str]) -> None:
+        """Writes down that a purchase the risk layer would have approved waited for better ones. Once for a candle."""
+        key = ("stepped aside", proposal.pair, proposal.candle)
+        self.aside.setdefault(key[1:], set()).update(ahead)
+        if key in self.ranked:
+            return
+        try:
+            self.journals[tag].outranked(
+                proposal, ", ".join(ahead),
+                "there were not seats enough: these pairs' purchases of the same hour were worth more (surer, or as sure and given more room by the risk layer)",
+            )  # fmt: skip
+            self.ranked.add(key)
+        except Exception as error:
+            logger.exception("The purchase of %s that stepped aside could not be written down", proposal.pair)
+            self._incident("journal", f"{proposal.pair}: the purchase of {proposal.candle} that stepped aside could not be written down: {error!r}", ("candidates", *key))
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         return dataframe  # leaving is decided in custom_exit, by the analyst that opened the trade
@@ -398,9 +477,8 @@ class GatedStrategy(IStrategy):
             for analyst in self.team:
                 proposal = self.proposals[analyst.name].get((pair, candle))
                 if analyst.name != chosen and proposal and proposal.action == "buy":
-                    self.journals[analyst.name].outranked(
-                        proposal, chosen, "another analyst stands earlier in the team, and its proposal was the one put to the gate"
-                    )
+                    why = "another analyst was surer, or as sure and earlier in the team" if self.compares else "another analyst stands earlier in the team"
+                    self.journals[analyst.name].outranked(proposal, chosen, f"{why}, and its proposal was the one put to the gate")
             self.ranked.add((pair, candle))
         except Exception as error:
             logger.exception("The other proposals for %s could not be written down", pair)
@@ -439,6 +517,15 @@ class GatedStrategy(IStrategy):
                     journal.incident("market data", f"{pair}: the candle of {candle:%F %H:%M} has not arrived, so nothing is bought on the one before it", self.patience)
                 return False
             verdict, facts = self._judged(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
+            if verdict.approved and self.compares:
+                ahead = self._ahead(proposal, current_time, Trade.get_trades_proxy(is_open=True))
+                if ahead:
+                    # Not a refusal of the risk layer, so no decision is written here. If the seats are taken
+                    # when the hour is over, the risk layer's refusal is written then, as for any purchase the
+                    # engine never asked about (_left_out).
+                    self.asked.discard((pair, candle))
+                    self._steps_aside(entry_tag, proposal, ahead)
+                    return False
             if verdict.approved:
                 proposal = self._heard(entry_tag, proposal)
                 verdict, facts = self._judged(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
@@ -499,6 +586,15 @@ class GatedStrategy(IStrategy):
         except Exception as error:
             logger.exception("Leaving trade %s of %s could not be written down", number, pair)
             self._incident("journal", f"{pair}: leaving trade {number} could not be written down: {error!r}", ("exit", pair, number))
+
+
+def _sure(proposal) -> float:
+    """The confidence as a number that can be compared. One that is not a number is the least sure of all."""
+    try:
+        value = float(proposal.confidence)
+    except (TypeError, ValueError):
+        return -1.0
+    return value if value == value else -1.0
 
 
 def _code(strategy: str) -> str | None:
@@ -579,8 +675,10 @@ def ungated(name: str) -> list[str]:
         return [f"{name} is not built on GatedStrategy, so its purchases would not pass the risk gate"]
     reasons = []
     for part in found.__mro__[: found.__mro__.index(GatedStrategy)]:
-        changed = sorted(key for key in vars(part) if key not in PYTHONS_OWN | {"analysts"} and not key.startswith("_abc_"))
+        changed = sorted(key for key in vars(part) if key not in PYTHONS_OWN | {"analysts", "compares"} and not key.startswith("_abc_"))
         reasons += [f"{part.__name__} changes {key}, which only GatedStrategy may define" for key in changed]
+        if not isinstance(vars(part).get("compares", False), bool):
+            reasons.append(f"{part.__name__} sets compares to something that is neither True nor False")
     return reasons + ([] if found.analysts else [f"{name} names no analyst"])
 
 

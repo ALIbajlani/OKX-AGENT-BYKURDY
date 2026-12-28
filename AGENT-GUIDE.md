@@ -38,7 +38,7 @@
 | ما نوع الصفقات؟ | شراء ثم بيع فقط (Long). لا بيع على المكشوف، ولا رافعة مالية، ولا زيادة على صفقة مفتوحة |
 | كل كم يقرر؟ | مرة كل ساعة، عند إغلاق شمعة الساعة |
 | هل هو ذكاء اصطناعي؟ | لا. كل القرارات **قواعد ثابتة**. توجد استراتيجية واحدة تستشير نموذجاً لغوياً (`AdviserTrend`)، ولم تُشغَّل بنموذج حقيقي بعد |
-| كم استراتيجية؟ | 15: منها 14 تمر عبر إدارة المخاطر، وواحدة للمقارنة فقط |
+| كم استراتيجية؟ | 17، وكلها تمر عبر إدارة المخاطر |
 | هل يربح؟ | **لا دليل على ذلك.** المرجع انتهى عند ‎+36.50 USDT في 28 شهراً على ست عملات، وهي نتيجة داخل مجال الحظ |
 
 **المبدأ الأساسي:** المحلل يقترح فقط، وإدارة المخاطر تقرر، والسجل يحفظ. لا تستطيع أي استراتيجية تغيير حجم الصفقة أو وقف الخسارة أو حدود المخاطر.
@@ -194,9 +194,11 @@
 | 10 | `SlowTrendTimed` | المرجع + خروج بعد يومين بلا تقدم | أسوأ من المرجع |
 | 11 | `SlowTrend4h` | المرجع على شموع 4 ساعات | أسوأ من المرجع |
 | 12 | `AdviserTrend` | المرجع + اعتراض نموذج لغوي | لم تُشغَّل بعد |
-| 13 | `EmaCrossDemo` | تقاطع متوسطات تعليمي | فشلت، **لا يُسمح لها بالتداول** |
+| 13 | `EmaCrossDemo` | تقاطع متوسطات تعليمي، صار خلف البوابة في 2026-12-29 | لا أفضلية واضحة (التجربة 28: ‎+49.72 بتراجع أكبر، والمجال يشمل الصفر). نسختها القديمة خارج البوابة فشلت على الفترة المقفلة |
 | 14 | `RegimeVolatility` | المرجع + حالة السوق وتقلبه، بثقة متدرجة | أسوأ من المرجع (التجربة 26: ‎+26.66 مقابل ‎+36.50) |
 | 15 | `TimeframeConsensus` | المرجع + اتفاق شموع 4 ساعات المغلقة | تساوي المرجع بصفقات أقل (التجربة 27: ‎+36.13) |
+| 16 | `SlowTrendRanked` | المرجع + اختيار المرشح بالمقارنة حين تقل المقاعد | لا فرق واضح (التجربة 29: ‎+39.22 مقابل ‎+36.50) |
+| 17 | `PortfolioRanked` | محللا `Portfolio` + اختيار بالمقارنة | خاسرة (التجربة 30: ‎-18.60) |
 
 كيف ترتبط ببعضها:
 
@@ -217,12 +219,14 @@ RegimeTrend ------.
                   +--> Portfolio (both under one risk gate)
 SqueezeBreakout --'
 
-AgentCommittee   AgentStrategy   EmaCrossDemo (outside the gate)
+AgentCommittee   AgentStrategy   EmaCrossDemo
+
+SlowTrendRanked = AgentSlowTrend, PortfolioRanked = Portfolio, with candidates compared
 ```
 
 </div>
 
-كل الاستراتيجيات عدا `EmaCrossDemo` لها **وقف خسارة 5%** من طبقة المخاطر، ولا يوجد هدف ربح ثابت في أي منها.
+كل الاستراتيجيات لها **وقف خسارة 5%** من طبقة المخاطر، ولا يوجد هدف ربح ثابت في أي منها.
 
 ### 6.1 `AgentSlowTrend`: المرجع
 
@@ -376,7 +380,7 @@ AgentCommittee   AgentStrategy   EmaCrossDemo (outside the gate)
 | **شراء** | EMA20 يقطع EMA50 صعوداً، والسعر فوق EMA200 |
 | **بيع** | EMA20 يقطع EMA50 هبوطاً، أو خسارة 5% |
 
-لا تمر عبر إدارة المخاطر، فيرفضها `start.ps1` دائماً. وُجدت للمقارنة على الأسعار السابقة فقط.
+منذ 2026-12-29 تمر عبر إدارة المخاطر مثل غيرها: محلل (`ema-cross-v1`) يقترح في ساعة التقاطع فقط بثقة 80%، والبوابة تقرر. المتوسطات تُحسب من آخر 400 ساعة. نتائجها القديمة (خارج البوابة) باقية في السجل كما قيست، وهي ليست نتائج النسخة الحالية.
 
 ---
 
@@ -676,7 +680,7 @@ proposal --> refused  --> recorded with its reasons
 
 | الاسم | الوظيفة |
 |---|---|
-| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (640) |
+| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (651) |
 | `dashboard.ps1` | اللوحة |
 | `ui.ps1` | FreqUI |
 | `backtest.ps1 --strategy AgentSlowTrend --timerange 20240117-20260519` | اختبار على فترة الدراسة |
@@ -747,7 +751,7 @@ OKX-AGENT-BYKURDY/
 |   |-- ui_setup.py           creates the FreqUI login
 |   '-- execution.py          order book, connected to nothing
 |-- user_data/
-|   |-- strategies/           the 15 strategies
+|   |-- strategies/           the 17 strategies
 |   |-- config.json           Freqtrade settings
 |   |-- decisions.sqlite      the journal of decisions
 |   |-- experiments.sqlite    the numbered experiments
@@ -759,7 +763,7 @@ OKX-AGENT-BYKURDY/
 |-- dashboard/                the page itself (HTML, CSS, JS)
 |-- docs/                     AUDIT.md (defects), LAB-NOTEBOOK.md (history)
 |-- scripts/                  the commands above
-'-- tests/                    640 tests
+'-- tests/                    651 tests
 ```
 
 </div>
