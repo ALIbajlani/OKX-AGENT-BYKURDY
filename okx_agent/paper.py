@@ -215,7 +215,13 @@ def unpaid(strategy: str, questions: int) -> list[str]:
     """Why a strategy that asks the adviser may not start: every new question costs money, and none is sent without a yes."""
     if "adviser" not in gated.needs(strategy):
         return []
-    if not adviser.installed():
+    if adviser.by_plan():
+        if adviser.program() is None:
+            return [
+                f"{strategy} asks the adviser before it buys, through the Claude plan, and Claude Code is not installed."
+                " Without it the adviser is never asked and nothing would be bought"
+            ]
+    elif not adviser.installed():
         return [
             f"{strategy} asks the adviser before it buys, and the anthropic package is not installed (requirements-adviser.txt)."
             " Without it the adviser is never asked and nothing would be bought"

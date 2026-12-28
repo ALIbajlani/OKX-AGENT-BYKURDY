@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -284,6 +285,23 @@ class GatedStrategy(IStrategy):
             limits=self.limits,
         )  # fmt: skip
 
+    def _heard(self, tag: str, proposal):
+        """The proposal once its analyst has asked for a second opinion, where it has one to ask.
+
+        It is asked only about a purchase nothing else stands against, so the gate decides again after it.
+        It can lower the confidence and give words and numbers for the journal. Nothing else it says counts.
+        """
+        ask = next((getattr(analyst, "second_opinion", None) for analyst in self.team if analyst.name == tag), None)
+        if ask is None:
+            return proposal
+        heard = ask(proposal)
+        # Written so that a NaN is kept, and then refused by the gate.
+        surer = heard.confidence > proposal.confidence
+        return replace(
+            proposal, confidence=proposal.confidence if surer else heard.confidence,
+            reason=heard.reason, evidence=heard.evidence,
+        )  # fmt: skip
+
     def confirm_trade_entry(self, pair, order_type, amount, rate, time_in_force, current_time,
                             entry_tag, side, **kwargs) -> bool:  # fmt: skip
         # Freqtrade treats an exception here as "yes", so every failure must become "no".
@@ -300,6 +318,9 @@ class GatedStrategy(IStrategy):
                     journal.incident("market data", f"{pair}: the candle of {candle:%F %H:%M} has not arrived, so nothing is bought on the one before it")
                 return False
             verdict = self._verdict(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
+            if verdict.approved:
+                proposal = self._heard(entry_tag, proposal)
+                verdict = self._verdict(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
             self.journals[entry_tag].record(proposal, verdict)
             if side == "long" and verdict.approved:
                 self.pending[pair, proposal.candle] = entry_tag

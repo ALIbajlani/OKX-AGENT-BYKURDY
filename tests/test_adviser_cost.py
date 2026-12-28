@@ -224,26 +224,28 @@ def test_the_estimate_counts_exactly_the_questions_the_measurement_then_asks(dat
     assert row["against"] == {"verdict": "adviser_not_asked"} and row["unasked"] and row["needs"] == ["adviser"]
     assert "AdviserTrend     the adviser was not asked: this is not a result" in compare.report(compare.table())
 
-    # The yes, and the measurement it pays for: one more question than the estimate said would be refused.
+    # The yes, and the measurement it pays for. The gate asks only about a purchase nothing else stands against,
+    # so it asks no question the estimate did not count, and never more of them.
     assert adviser.agreed("AdviserTrend", found["token"], data=data) == found
     sent = []
     monkeypatch.setattr(adviser, "send", lambda model, system, text: sent.append(text) or invented_send(model, system, text))
     monkeypatch.setattr(adviser, "budget", found["new"])
     monkeypatch.setattr(adviser, "told", set())
     heard = compare.trial("AdviserTrend", data=data, instruments=instruments)
-    assert len(sent) == len(set(sent)) == found["new"] and heard["adviser"]["new"] == found["new"]
+    paid = len(sent)
+    assert 0 < paid == len(set(sent)) <= found["new"] and heard["adviser"]["new"] == paid
     assert heard["adviser"]["unheard"] == 0 and heard["train"]["trades"] > 0 and not compare.unasked(heard)
     assert "the adviser was not heard: this run has asked" not in " ".join(incidents())
     row = next(row for row in compare.table()["rows"] if row["strategy"] == "AdviserTrend")
     assert row["against"] == {"verdict": "no_baseline"} and "unasked" not in row and row["trial"]["adviser"] == heard["adviser"]
 
-    # Asked again, every answer is kept: the estimate says so, and a measurement without a yes is a result.
+    # Asked again, what was paid for is kept: the estimate says so, and a measurement without a yes is a result.
     again = adviser.estimate("AdviserTrend", data=data)
-    assert (again["questions"], again["kept"], again["new"]) == (found["questions"], found["questions"], 0)
-    assert again["cost"] == {"likely": 0.0, "most": 0.0} and again["token"] != found["token"]
+    assert (again["questions"], again["kept"], again["new"]) == (found["questions"], paid, found["questions"] - paid)
+    assert again["token"] != found["token"]
     monkeypatch.setattr(adviser, "budget", 0)
     free = compare.trial("AdviserTrend", data=data, instruments=instruments)
-    assert free["train"] == heard["train"] and free["adviser"]["new"] == free["adviser"]["unheard"] == 0 and len(sent) == found["new"]
+    assert free["train"] == heard["train"] and free["adviser"]["new"] == free["adviser"]["unheard"] == 0 and len(sent) == paid
 
 
 # --- The ranking -------------------------------------------------------------------------------------------

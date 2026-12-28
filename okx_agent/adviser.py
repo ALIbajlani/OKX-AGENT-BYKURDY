@@ -6,12 +6,14 @@ Every answer is kept beside the journal, so that the same question is never paid
 can be repeated. Where it cannot be reached it counts as not heard, and the caller decides what that means.
 
 The model is reached through Anthropic's own library, which finds the credential by itself (ANTHROPIC_API_KEY
-in the environment, or a sign-in made with `ant auth login`). No key is read, kept or printed here.
+in the environment, or a sign-in made with `ant auth login`). With OKX_ADVISER=plan in the window it is reached
+through Claude Code instead, on the owner's own Claude plan. That way is never taken unasked: a study asks
+hundreds of questions, and they count against the plan. No key is read, kept or printed here.
 
-Every new question costs real money, so none is sent that the owner did not agree to. `estimate` counts
-what a measurement would ask and what that would cost, `agreed` takes the owner's yes for it, once, and
-`budget` is how many new questions this process may then pay for. Without a yes it is 0: kept answers
-are still used, and everything else counts as not heard.
+Every new question costs real money, or a share of the plan, so none is sent that the owner did not agree
+to. `estimate` counts what a measurement would ask and what that would cost, `agreed` takes the owner's yes
+for it, once, and `budget` is how many new questions this process may then pay for. Without a yes it is 0:
+kept answers are still used, and everything else counts as not heard.
 """
 
 import hashlib
@@ -22,7 +24,9 @@ import os
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from contextlib import closing
@@ -35,10 +39,13 @@ from okx_agent import journal, safety
 
 ANSWERS = journal.JOURNAL.parent / "advice.sqlite"
 EFFORT = "medium"  # how hard the model thinks: its own default on Claude Opus 5.6, named so that it cannot drift
-MOST = 600  # new questions one run may pay for. The studied period asks more: its measurement fills over several runs, each with its own yes
+# New questions one run may pay for; it is asked only about purchases the risk gate would let through.
+# The studied period asks more: its measurement fills over several runs, each with its own yes.
+MOST = 600
 QUIET = 600  # seconds without asking after the service failed, so that a dead line costs one wait and not hundreds
-LONGEST = 200  # characters of a reason that are kept
+LONGEST = 800  # characters of a reason that are kept
 WAIT = 60.0  # seconds one question may take
+ROUTE = "OKX_ADVISER"  # "plan" in this variable: through Claude Code. Anything else: through the library
 SCHEMA = {
     "type": "object",
     "properties": {"objects": {"type": "boolean"}, "reason": {"type": "string"}, "reason_ar": {"type": "string"}},
@@ -69,6 +76,7 @@ def questions(text: object) -> int:
 asked = 0  # new questions sent by this run
 quiet_until = 0.0
 told: set[str] = set()
+unusable: set[str] = set()  # questions whose answer could not be used: live, the gate asks again every few seconds
 # New questions this process may pay for. Nobody agreed to anything unless it is said: a question costs money.
 budget: int = questions(os.environ.get(BUDGET))
 tally = {"kept": 0, "new": 0, "unheard": 0}  # kept answers used, new answers paid for, times the adviser was not heard
@@ -83,6 +91,11 @@ def installed() -> bool:
         return importlib.util.find_spec("anthropic") is not None
     except (ImportError, ValueError):  # a module without a description of itself is there all the same
         return sys.modules.get("anthropic") is not None
+
+
+def reachable() -> bool:
+    """Whether the way to the model that this window has chosen is there: Claude Code for the plan, else the library."""
+    return program() is not None if by_plan() else installed()
 
 
 def recount() -> None:
@@ -120,8 +133,67 @@ def clean(text: object) -> str:
     return " ".join(kept.split())[:LONGEST].strip()
 
 
+def by_plan() -> bool:
+    return os.environ.get(ROUTE) == "plan"
+
+
+def program() -> str | None:
+    return shutil.which("claude")
+
+
 def send(model: str, system: str, question: str) -> dict:
     """The only place that reaches the model. Returns its answer as it came, with what it cost in tokens."""
+    return _through_plan(model, system, question) if by_plan() else _through_library(model, system, question)
+
+
+def _through_plan(model: str, system: str, question: str) -> dict:
+    """One fresh Claude Code session for one question: no tools, no files, no instructions or memory of this computer."""
+    claude = program()
+    if claude is None:
+        raise Unheard("Claude Code is not installed", service=True)
+    command = [
+        claude, "--print", "--model", model, "--effort", EFFORT, "--system-prompt", system, "--tools", "",
+        "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
+        "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
+    ]  # fmt: skip
+    # A key in the window would be used in place of the plan, and paid for. Only where the sign-in is kept is passed on.
+    kept = {
+        name: value for name, value in os.environ.items()
+        if name in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN") or not name.startswith(("ANTHROPIC_", "CLAUDE"))
+    }  # fmt: skip
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:
+            done = subprocess.run(
+                command, input=question, cwd=empty, env=kept, timeout=WAIT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        raise Unheard("no answer in time from Claude Code", service=True) from None
+    except OSError as error:
+        raise Unheard(f"Claude Code could not be started ({type(error).__name__})", service=True) from None
+    # Its own words are never passed on: they could quote a credential.
+    try:
+        found = json.loads(done.stdout)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise Unheard("Claude Code gave no result", service=True)
+    if found.get("stop_reason") == "refusal":
+        raise Unheard("no usable answer (refusal)")
+    if found.get("is_error"):
+        status = found.get("api_error_status")
+        raise Unheard(f"the model's service answered {status}" if type(status) is int else "Claude Code could not ask the model", service=True)
+    answer = found.get("structured_output")
+    if found.get("subtype") != "success" or not isinstance(answer, dict):
+        raise Unheard("no usable answer (it never fitted the schema)")
+    if set(found.get("modelUsage") or {}) != {model}:  # Claude Code can fall back to another one by itself
+        raise Unheard("another model answered")
+    used = found.get("usage") or {}
+    read = sum(used.get(name) or 0 for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    return answer | {"input_tokens": read, "output_tokens": used.get("output_tokens") or 0}
+
+
+def _through_library(model: str, system: str, question: str) -> dict:
     try:
         import anthropic  # here and not above: the project runs without it, and then the adviser is not heard
     except ImportError:
@@ -171,7 +243,9 @@ def _silent(why: str) -> None:
 def ask(model: str, system: str, question: str) -> Advice | None:
     """The adviser's answer to this exact question, from the kept answers when it was asked before. None: not heard."""
     global asked, quiet_until
-    key = hashlib.sha256("\n".join((model, EFFORT, system, question)).encode()).hexdigest()
+    # Claude Code wraps a question in its own way, so an answer through it is not the library's answer.
+    name = f"{model} through the plan" if by_plan() else model
+    key = hashlib.sha256("\n".join((name, EFFORT, system, question)).encode()).hexdigest()
     with closing(_answers()) as db:
         kept = db.execute("SELECT objects, reason, reason_ar FROM answers WHERE key = ?", (key,)).fetchone()
     if kept:  # always free, and always used
@@ -182,6 +256,9 @@ def ask(model: str, system: str, question: str) -> Advice | None:
     if counting is not None:
         counting.add(key)
         _seen[key] = (model, False)
+        return None
+    if key in unusable:  # asked before by this run, and its answer could not be used: not sent again
+        tally["unheard"] += 1
         return None
     try:
         if time.monotonic() < quiet_until:
@@ -194,6 +271,7 @@ def ask(model: str, system: str, question: str) -> Advice | None:
         if asked >= MOST:
             raise Unheard(f"this run has already asked its {MOST} new questions")
         asked += 1
+        unusable.add(key)  # until its answer is kept
         answer = send(model, system, question)
         if type(answer.get("objects")) is not bool:
             raise Unheard("an answer of the wrong shape")
@@ -203,6 +281,7 @@ def ask(model: str, system: str, question: str) -> Advice | None:
     except Unheard as error:
         if error.service:
             quiet_until = time.monotonic() + QUIET
+            unusable.discard(key)  # the service failed, not the question
         _silent(str(error))
         tally["unheard"] += 1
         return None
@@ -210,7 +289,7 @@ def ask(model: str, system: str, question: str) -> Advice | None:
     with closing(_answers()) as db, db:
         db.execute(
             "INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (key, datetime.now(UTC).isoformat(timespec="seconds"), model, question, int(advice.objects),
+            (key, datetime.now(UTC).isoformat(timespec="seconds"), name, question, int(advice.objects),
              advice.reason, advice.reason_ar, answer.get("input_tokens"), answer.get("output_tokens")),
         )  # fmt: skip
     return advice
@@ -271,10 +350,12 @@ def _save(estimates: dict) -> None:
 
 
 def estimate(strategy: str, *, data: Path | None = None, say=lambda stage: None) -> dict:
-    """What measuring a strategy on the studied period would ask, and cost. Nothing is sent and nothing is bought.
+    """What measuring a strategy on the studied period would ask at most, and cost. Nothing is sent and nothing is bought.
 
-    Its analysts are asked hour by hour exactly as the gate asks them in a trial, while the adviser only
-    collects the questions. The result is kept until the owner agrees to it, once.
+    Its analysts propose hour by hour as in a trial, and every purchase they propose is put to the adviser,
+    which only collects the questions. The gate itself asks only about a purchase nothing else stands
+    against, and which those are depends on the answers: so this is the most a measurement can ask, and
+    it asks fewer. The result is kept until the owner agrees to it, once.
     """
     global counting
     from okx_agent import evaluate, gated  # here and not above: both are loaded by what loads this module
@@ -295,10 +376,13 @@ def estimate(strategy: str, *, data: Path | None = None, say=lambda stage: None)
     try:
         for make in getattr(loaded, strategy).analysts:
             analyst = make()
+            second = getattr(analyst, "second_opinion", None)  # what the gate asks for before it lets a purchase through
             for pair, frame in candles.items():
                 # Freqtrade hands the gate the candles up to the end of the period it was given, that hour included.
                 for end in range(1, int((frame["date"] <= last + evaluate.HOUR).sum()) + 1):
-                    analyst.propose(pair, frame.iloc[max(0, end - WINDOW) : end])
+                    proposal = analyst.propose(pair, frame.iloc[max(0, end - WINDOW) : end])
+                    if second is not None and proposal.action == "buy":
+                        second(proposal)
         seen = dict(_seen)
     finally:
         counting = before
@@ -375,7 +459,12 @@ def _estimated(options: list[str]) -> int:
         print(f"FAILED {name}: {error}", flush=True)
         return 1
     print(f"DONE {name}: {told_cost(found)}", flush=True)
-    if not found["installed"]:
+    print("This is the most it can ask: the gate asks only about a purchase nothing else stands against, so a measurement asks fewer.")
+    if by_plan():
+        print("Through the Claude plan no money is paid: the questions count against the plan instead.")
+        if program() is None:
+            print("Claude Code is not installed, so no new question can be asked yet.")
+    elif not found["installed"]:
         print("The anthropic package is not installed, so no new question can be asked yet: see requirements-adviser.txt.")
     if found["cost"] is None:
         print("A cost that is not known cannot be agreed to. Write the model's price into PRICES in okx_agent/adviser.py first.")
@@ -383,8 +472,8 @@ def _estimated(options: list[str]) -> int:
         if found["new"] > MOST:
             # Said before the yes: the money of one run would buy a measurement in which most purchases were refused unheard.
             print(
-                f"One run pays for at most {MOST} new questions (MOST), so one measurement cannot ask all {found['new']}:"
-                " the rest would count as not heard, and its result would not be whole."
+                f"One run pays for at most {MOST} new questions (MOST). A measurement that needs more than that of these"
+                f" {found['new']} counts the rest as not heard, and its result is then not whole."
             )
         print(
             "To measure it and pay for these questions, within 15 minutes:"
@@ -403,6 +492,10 @@ def main() -> int:
             "SELECT count(*), coalesce(sum(objects), 0), coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0) FROM answers"
         ).fetchone()
     print(f"Answers kept: {count}, of them objections: {objections}. Tokens paid for: {paid_in} in, {paid_out} out.")
+    if by_plan():
+        print(f"The way to the model: the Claude plan, through Claude Code ({'installed' if program() else 'NOT installed'}).")
+    else:
+        print(f"The way to the model: the anthropic package. For the Claude plan set {ROUTE}=plan, or add -Plan.")
     print(f"The anthropic package: {'installed' if installed() else 'NOT installed'}.")
     # Only whether it is there. Its value is never read.
     print(f"ANTHROPIC_API_KEY in this window: {'set' if os.environ.get('ANTHROPIC_API_KEY') else 'not set'}.")

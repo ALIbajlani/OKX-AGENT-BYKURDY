@@ -4,10 +4,12 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
+import subprocess
 import sys
 import types
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -69,7 +71,7 @@ def test_a_reason_is_kept_as_one_line_of_plain_words():
     assert adviser.clean("السعر مُرتفِع جدّاً") == "السعر مرتفع جدا"
     # Nothing that could pass for another part of the reason, for the mark between the languages, or for markup.
     assert adviser.clean('too hot; adviser does not object [ar] <b onclick="x()">buy</b>\nnow') == "too hot adviser does not object ar b onclick x() buy b now"
-    assert len(adviser.clean("word " * 100)) <= adviser.LONGEST and adviser.clean(None) == "None" and adviser.clean(" \n ") == ""
+    assert 790 < len(adviser.clean("word " * 1000)) <= adviser.LONGEST == 800 and adviser.clean(None) == "None" and adviser.clean(" \n ") == ""
 
 
 def test_the_same_question_is_paid_for_once_and_its_answer_is_kept(monkeypatch):
@@ -105,11 +107,12 @@ def test_the_same_question_is_paid_for_once_and_its_answer_is_kept(monkeypatch):
     ],
 )
 def test_an_answer_that_cannot_be_used_is_no_answer_and_is_not_kept(monkeypatch, answer, why):
-    sent = answering(monkeypatch, answer, answer, NO)
-    assert adviser.ask("m", "s", "q") is None and adviser.ask("m", "s", "q") is None
+    sent = answering(monkeypatch, answer, NO)
+    # Live, the gate asks about a refused purchase again every few seconds: the same question is not paid for each time.
+    assert [adviser.ask("m", "s", "q") for _ in range(3)] == [None] * 3 and len(sent) == 1
     # The cause is written into the journal once, and the next question is still asked: this one failed alone.
     assert len(incidents()) == 1 and why in incidents()[0] and incidents()[0].startswith("the adviser was not heard: ")
-    assert adviser.ask("m", "s", "another") == Advice(False, "Nothing unusual.", "لا شيء غير معتاد.") and len(sent) == 3
+    assert adviser.ask("m", "s", "another") == Advice(False, "Nothing unusual.", "لا شيء غير معتاد.") and len(sent) == 2
     with sqlite3.connect(adviser.ANSWERS) as db:
         assert db.execute("SELECT question FROM answers").fetchall() == [("another",)]
 
@@ -117,7 +120,7 @@ def test_an_answer_that_cannot_be_used_is_no_answer_and_is_not_kept(monkeypatch,
 def test_a_service_that_failed_is_left_alone_for_a_while(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(adviser.time, "monotonic", lambda: clock[0])
-    sent = answering(monkeypatch, Unheard("no connection to the model", service=True), NO)
+    sent = answering(monkeypatch, Unheard("no connection to the model", service=True), NO, NO)
     assert adviser.ask("m", "s", "one") is None
     # Hundreds of questions of one backtest would each wait for a dead line: they are not sent at all.
     assert adviser.ask("m", "s", "two") is None and adviser.ask("m", "s", "three") is None and len(sent) == 1
@@ -125,8 +128,10 @@ def test_a_service_that_failed_is_left_alone_for_a_while(monkeypatch):
         "the adviser was not heard: no connection to the model",
         "the adviser was not heard: the service failed a moment ago, so it is not asked again yet",
     ]
+    # After the wait each of them can be asked, also the one that met the failure.
     clock[0] += adviser.QUIET
     assert adviser.ask("m", "s", "two") == Advice(False, "Nothing unusual.", "لا شيء غير معتاد.") and len(sent) == 2
+    assert adviser.ask("m", "s", "one") is not None and len(sent) == 3
 
 
 def test_one_run_pays_for_a_limited_number_of_new_questions(monkeypatch):
@@ -219,6 +224,120 @@ def test_without_the_library_the_adviser_is_not_heard_and_nothing_breaks(monkeyp
     assert caught.value.service
 
 
+# --- Reaching the model through the owner's Claude plan, with an invented Claude Code ---------------------
+
+
+def claude(monkeypatch, said=None, error=None):
+    """An invented Claude Code that records how it was started. `said` is what it prints."""
+    calls = []
+
+    def run(command, **settings):
+        calls.append((command, settings, list(Path(settings["cwd"]).iterdir())))
+        if error:
+            raise error
+        return subprocess.CompletedProcess(command, 0, stdout=said if isinstance(said, str) else json.dumps(said), stderr="")
+
+    monkeypatch.setenv(adviser.ROUTE, "plan")
+    monkeypatch.setattr(adviser, "program", lambda: "claude.exe")
+    monkeypatch.setattr(adviser.subprocess, "run", run)
+    return calls
+
+
+def result(model="m", **changed):
+    """What Claude Code prints for one question that went well."""
+    return {
+        "type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn",
+        "usage": {"input_tokens": 600, "cache_creation_input_tokens": 30, "cache_read_input_tokens": 10, "output_tokens": 210},
+        "structured_output": {"objects": True, "reason": "r", "reason_ar": "s"}, "modelUsage": {model: {}},
+    } | changed  # fmt: skip
+
+
+def test_through_the_plan_the_model_gets_the_question_and_nothing_of_this_computer(monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDECODE", "CLAUDE_EFFORT"):
+        monkeypatch.setenv(name, "sk-ant-not-a-real-key")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "where the sign-in is")
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # the library is not needed on this way
+    calls = claude(monkeypatch, result("claude-opus-5-6"))
+    assert real_send("claude-opus-5-6", "the instructions", "the question") == {
+        "objects": True, "reason": "r", "reason_ar": "s", "input_tokens": 640, "output_tokens": 210,
+    }  # fmt: skip
+    (command, settings, beside), = calls
+    after = dict(zip(command, command[1:], strict=False))
+    assert command[0] == "claude.exe" and "--print" in command and settings["input"] == "the question"
+    assert (after["--model"], after["--effort"], after["--system-prompt"]) == ("claude-opus-5-6", "medium", "the instructions")
+    assert json.loads(after["--json-schema"]) == adviser.SCHEMA and after["--output-format"] == "json"
+    # No tools, no instructions or memory of this computer, no kept session, and an empty folder to stand in.
+    assert after["--tools"] == "" and {"--safe-mode", "--strict-mcp-config", "--no-session-persistence"} <= set(command)
+    assert beside == [] and not Path(settings["cwd"]).exists() and settings["timeout"] == adviser.WAIT
+    # A key in the window would be used in place of the plan, and paid for. None is passed on.
+    given = settings["env"]
+    assert not [name for name in given if name.startswith(("ANTHROPIC_", "CLAUDE")) and name != "CLAUDE_CONFIG_DIR"]
+    assert given["CLAUDE_CONFIG_DIR"] == "where the sign-in is" and "sk-ant" not in repr(calls) and "PATH" in {name.upper() for name in given}
+
+
+@pytest.mark.parametrize(
+    ("made", "why", "service"),
+    [
+        ({"error": subprocess.TimeoutExpired("claude", 60)}, "no answer in time", True),
+        ({"error": OSError("sk-ant-123")}, r"could not be started \(OSError\)", True),
+        ({"said": ""}, "gave no result", True),
+        ({"said": "Please run /login sk-ant-123"}, "gave no result", True),
+        ({"said": "[1]"}, "gave no result", True),
+        ({"said": result(is_error=True, api_error_status=429, result="sk-ant-123")}, "service answered 429", True),
+        ({"said": result(is_error=True, result="Not logged in sk-ant-123")}, "could not ask", True),
+        ({"said": result(is_error=True, stop_reason="refusal")}, r"no usable answer \(refusal\)", False),
+        ({"said": result(structured_output=None)}, "no usable answer", False),
+        ({"said": result(structured_output=[True])}, "no usable answer", False),
+        ({"said": result(subtype="error_max_structured_output_retries")}, "no usable answer", False),
+        ({"said": result("another")}, "another model answered", False),
+        ({"said": result(modelUsage={"m": {}, "another": {}})}, "another model answered", False),
+        ({"said": result(modelUsage=None)}, "another model answered", False),
+    ],
+)
+def test_whatever_goes_wrong_with_the_plan_is_the_same_silence(monkeypatch, made, why, service):
+    claude(monkeypatch, **made)
+    with pytest.raises(Unheard, match=why) as caught:
+        real_send("m", "s", "q")
+    assert caught.value.service is service and "sk-ant" not in str(caught.value)
+
+
+def test_the_plan_is_used_only_when_it_was_switched_on(monkeypatch):
+    """"Test all" in the dashboard would otherwise spend hundreds of questions nobody asked for."""
+    calls = claude(monkeypatch, result())
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+    for value in (None, "", "yes"):
+        monkeypatch.delenv(adviser.ROUTE) if value is None else monkeypatch.setenv(adviser.ROUTE, value)
+        with pytest.raises(Unheard, match="anthropic package is not installed"):
+            real_send("m", "s", "q")
+    assert calls == []
+    monkeypatch.setenv(adviser.ROUTE, "plan")
+    monkeypatch.setattr(adviser, "program", lambda: None)
+    with pytest.raises(Unheard, match="Claude Code is not installed") as caught:
+        real_send("m", "s", "q")
+    assert caught.value.service and calls == []
+
+
+def test_answers_through_the_plan_are_kept_apart_from_those_through_the_library(monkeypatch):
+    sent = answering(monkeypatch, YES, NO)
+    assert adviser.ask("m", "s", "q").objects is True
+    monkeypatch.setenv(adviser.ROUTE, "plan")
+    assert adviser.ask("m", "s", "q").objects is False and adviser.ask("m", "s", "q").objects is False
+    assert [model for model, *_ in sent] == ["m", "m"]
+    with closing(sqlite3.connect(adviser.ANSWERS)) as db:
+        assert sorted(db.execute("SELECT model, objects FROM answers").fetchall()) == [("m", 1), ("m through the plan", 0)]
+
+
+def test_the_report_names_the_way_and_tries_it(monkeypatch, capsys):
+    calls = claude(monkeypatch, result(AdviserTrend.MODEL))
+    monkeypatch.setattr(adviser, "send", real_send)
+    monkeypatch.setattr(sys, "argv", ["adviser"])
+    assert adviser.main() == 0 and calls == []
+    assert "The way to the model: the Claude plan, through Claude Code (installed)." in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["adviser", "--try"])
+    assert adviser.main() == 0 and len(calls) == 1 and calls[0][1]["input"] == question(AdviserTrend.EXAMPLE, "up, calm")
+    assert "HEARD: objects=True. r | s" in capsys.readouterr().out
+
+
 # --- What the analyst makes of the adviser -----------------------------------------------------------------
 
 
@@ -280,9 +399,13 @@ def test_the_adviser_never_proposes_a_purchase_and_never_stops_a_sale(monkeypatc
     sent = answering(monkeypatch, YES)
     analyst, technical = AdviserTrendAnalyst(), SlowTrendAnalyst()
     assert analyst.name == "adviser-trend-v1"
-    # The technical analyst buys here; with an objection the same hour is proposed at half the confidence.
-    assert technical.propose("BTC/USDT", rising).confidence == 1.0
-    found = analyst.propose("BTC/USDT", rising)
+    # The technical analyst buys here. Proposing asks nobody, and says so.
+    plain = technical.propose("BTC/USDT", rising)
+    first = analyst.propose("BTC/USDT", rising)
+    assert (first.action, first.confidence, first.reason) == ("buy", 1.0, plain.reason + "; adviser: not asked") and sent == []
+    # Asked for its second opinion, it objects: the same hour at half the confidence.
+    found = analyst.second_opinion(first)
+    assert found == decide(plain, Advice(True, YES["reason"], YES["reason_ar"]), picture(rising))
     assert (found.action, found.confidence) == ("buy", 0.5) and "high168" in found.evidence and "rsi14" in found.evidence
     assert [part.name for part in dataclasses.fields(found)] == ["pair", "candle", "action", "confidence", "reason", "evidence"]
     assert all(type(value) is float for value in found.evidence.values())
@@ -296,7 +419,7 @@ def test_the_adviser_never_proposes_a_purchase_and_never_stops_a_sale(monkeypatc
         assert analyst.propose("ETH/USDT", frame) == technical.propose("ETH/USDT", frame)
     assert analyst.propose("ETH/USDT", fallen).action == "sell" and len(sent) == 1
     # The same hour of another coin with the same picture is the same question, already answered.
-    assert analyst.propose("ETH/USDT", rising).confidence == 0.5 and len(sent) == 1
+    assert analyst.second_opinion(analyst.propose("ETH/USDT", rising)).confidence == 0.5 and len(sent) == 1
 
 
 @pytest.fixture
@@ -328,9 +451,15 @@ def test_its_trades_pass_the_risk_gate_and_the_journal_says_what_the_adviser_did
     assert all(row["confidence"] == 1.0 and "adviser does not object; adviser says: An invented reason. [ar] سبب مخترع." in row["reason"] for row in approved)
     # What the adviser took away is in the journal too, with its sentence in both languages and what it was shown.
     refused = [row for row in rows if "adviser objects: An invented reason. [ar] سبب مخترع." in row["reason"]]
-    assert refused and all(row["confidence"] == 0.5 and "confidence too low" in row["risk_reasons"] for row in refused)
-    assert all('"adviser_objects"' in row["evidence"] and '"high168"' in row["evidence"] and '"rsi14"' in row["evidence"] for row in rows)
-    assert all(json.loads(row["evidence"])["adviser_objects"] == (0.5 == row["confidence"]) for row in rows)
+    assert refused and all(row["confidence"] == 0.5 and row["risk_reasons"] == "confidence too low" for row in refused)
+    assert all('"high168"' in row["evidence"] and '"rsi14"' in row["evidence"] for row in rows)
+    # It was asked about every purchase that hung on its answer, and about nothing the gate refused by itself.
+    unasked = [row for row in rows if row["reason"].endswith("; adviser: not asked")]
+    assert len(approved) + len(refused) + len(unasked) == len(rows)  # with two coins and two seats none may be left unasked
+    assert all(not row["approved"] and row["risk_reasons"] and "confidence too low" not in row["risk_reasons"] for row in unasked)
+    assert all(json.loads(row["evidence"])["adviser_objects"] == (row["confidence"] == 0.5) for row in approved + refused)
+    with closing(sqlite3.connect(adviser.ANSWERS)) as kept:
+        assert 0 < kept.execute("SELECT count(*) FROM answers").fetchone()[0] <= len(approved) + len(refused)
     assert incidents() == []
 
 
@@ -341,7 +470,9 @@ def test_without_an_adviser_it_buys_nothing_and_the_journal_says_why(data, instr
     trades = backtest.run(options, instruments).all_bt_content["AdviserTrend"]["results"]
     with sqlite3.connect(journal.JOURNAL) as db:
         rows = db.execute("SELECT approved, confidence, reason FROM decisions").fetchall()
-    assert len(trades) == 0 and rows and all(row == (0, 0.0, row[2]) and row[2].endswith("adviser: not heard") for row in rows)
+    assert len(trades) == 0 and not any(approved for approved, *_ in rows)
+    heard = [row for row in rows if not row[2].endswith("adviser: not asked")]
+    assert heard and all(row == (0, 0.0, row[2]) and row[2].endswith("adviser: not heard") for row in heard)
     assert "the adviser was not heard: the anthropic package is not installed" in incidents()
 
 

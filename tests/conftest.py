@@ -18,6 +18,7 @@ def own_files(tmp_path, monkeypatch):
     monkeypatch.setattr(adviser, "asked", 0)
     monkeypatch.setattr(adviser, "quiet_until", 0.0)
     monkeypatch.setattr(adviser, "told", set())
+    monkeypatch.setattr(adviser, "unusable", set())
     # The tests put their own `send` in place, and `no_model` keeps the real one out: the cost needs no yes here.
     monkeypatch.setattr(adviser, "budget", 10**6)
     monkeypatch.setattr(adviser, "tally", {"kept": 0, "new": 0, "unheard": 0})
@@ -47,3 +48,6 @@ def no_model(monkeypatch):
         raise AssertionError("a test tried to ask the real model")
 
     monkeypatch.setattr(adviser, "send", refuse)
+    # Nor through Claude Code, whatever the window that runs the tests has switched on.
+    monkeypatch.delenv(adviser.ROUTE, raising=False)
+    monkeypatch.setattr(adviser, "program", lambda: None)

@@ -413,7 +413,7 @@ def _advice() -> dict:
             except sqlite3.Error:
                 prices[name] = {"model": model, "one": None}
     return {
-        "installed": adviser.installed(), "credential": adviser._credential(), "most": adviser.MOST,
+        "installed": adviser.reachable(), "credential": adviser._credential(), "most": adviser.MOST,
         "valid": adviser.VALID, "estimates": waiting, "prices": prices,
     }  # fmt: skip
 
