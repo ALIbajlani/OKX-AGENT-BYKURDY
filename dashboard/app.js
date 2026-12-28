@@ -72,6 +72,7 @@ CHECKS['adviser-trend-v1'] = {
   'adviser was heard': [T('المستشار (نموذج ذكاء اصطناعي) أجاب', 'The adviser (an AI model) answered')],
   'adviser does not object': [T('المستشار لا يعترض على الشراء', 'The adviser does not object to the purchase')],
   'adviser: not heard': [T('المستشار لم يُسمع، فلا شراء', 'The adviser was not heard, so nothing is bought'), null, null, 'against'],
+  'adviser: not asked': [T('لم يُسأل المستشار: طبقة المخاطر رفضت الشراء من دونه', 'The adviser was not asked: the risk layer refused the purchase without it'), null, null, 'against'],
 };
 const ADVISED = 'adviser-trend-v1';
 // The exit study buys as the baseline does, so it shows the baseline's checks.
@@ -564,7 +565,8 @@ function detail(d) {
   // An analyst this page does not know is shown by the names it wrote itself.
   const known = Object.entries(CHECKS[d.analyst] ?? Object.fromEntries(d.passed.map((x) => [x, [x]])));
   // Reasons to buy are checks that passed or not. Objections are listed only where one was raised.
-  const checks = known.filter(([, x]) => !x[3]), objections = known.filter(([key, x]) => x[3] && d.passed.includes(key));
+  const unasked = d.passed.includes('adviser: not asked');
+  const checks = known.filter(([key, x]) => !x[3] && !(unasked && key.startsWith('adviser '))), objections = known.filter(([key, x]) => x[3] && d.passed.includes(key));
   const count = checks.length, passed = checks.filter(([key]) => d.passed.includes(key)).length;
   const figures = (one, two) => one in d.evidence ? (two ? T(`${number(one)} مقابل ${number(two)}`, `${number(one)} against ${number(two)}`) : number(one)) : '';
   const team = TEAMS[d.passed[0]], e = d.evidence;

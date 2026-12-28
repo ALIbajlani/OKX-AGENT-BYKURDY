@@ -97,6 +97,46 @@ def test_the_kill_switch_stops_live_purchases_until_it_is_removed(monkeypatch):
     assert ask(agent, monkeypatch)
 
 
+def test_a_second_opinion_is_asked_only_of_a_purchase_the_gate_would_let_through_and_can_only_lower_it(monkeypatch):
+    agent, heard = strategy(), []
+    last = lambda: sqlite3.connect(journal.JOURNAL).execute("SELECT confidence, reason, risk_reasons FROM decisions").fetchall()[-1]  # noqa: E731
+
+    def opinion(**changed):
+        def second_opinion(proposal):
+            heard.append(proposal)
+            return Proposal(**{"pair": proposal.pair, "candle": proposal.candle, "action": "buy", "confidence": 1.0, "reason": "heard"} | changed)
+
+        agent.team[0].second_opinion = second_opinion
+
+    opinion()
+    # Nothing it says makes a purchase surer than the analyst was, or turns it into another one.
+    assert ask(agent, monkeypatch) and heard == [BUY] and last() == (0.8, "heard", "")
+    opinion(pair="ETH/USDT", candle=NOW, action="hold", confidence=0.9)
+    assert ask(agent, monkeypatch) and last()[:2] == (0.8, "heard")
+    for low in (0.5, 0.0, float("nan")):
+        opinion(confidence=low)
+        assert not ask(agent, monkeypatch) and last()[2] == "confidence too low"
+    # An opinion that cannot be had is no purchase.
+    agent.team[0].second_opinion = lambda proposal: 1 / 0
+    assert not ask(agent, monkeypatch) and "ZeroDivisionError" in incidents()[-1][1]
+    # What the gate refuses anyway is refused without asking, and looking back asks nobody either.
+    heard.clear()
+    opinion()
+    ask(agent, monkeypatch)
+    heard.clear()
+    held = [SimpleNamespace(pair=pair, stake_amount=20.0) for pair in ("ETH/USDT", "SHIB/USDT")]
+    monkeypatch.setattr(Trade, "get_trades_proxy", lambda is_open: held if is_open else [])
+    assert not agent.confirm_trade_entry(BUY.pair, "limit", 0.0002, 50_000, "GTC", NOW, "rules-v1", "long")
+    assert heard == [] and last()[:2] == (0.8, "test") and "too many open trades" in last()[2]
+    agent = strategy()
+    opinion()
+    agent.proposals["rules-v1"][BUY.pair, BUY.candle], agent.complete[BUY.pair, BUY.candle] = BUY, True
+    agent.market[BUY.pair] = pd.DataFrame({"condition": "up, calm", "reach": 0.03}, index=[pd.Timestamp(BUY.candle)])
+    agent.bot_loop_start(NOW)
+    agent.bot_loop_start(NOW + timedelta(hours=1))
+    assert heard == [] and "too many open trades" in last()[2]
+
+
 def test_money_already_in_open_trades_counts_against_the_exposure_limit(monkeypatch):
     agent = strategy()
     assert ask(agent, monkeypatch)

@@ -130,6 +130,7 @@ class AdviserTrendAnalyst:
 
     def __init__(self) -> None:
         self.technical = SlowTrendAnalyst()
+        self.waiting = {}  # what the adviser would be asked about each proposed purchase
 
     def propose(self, pair: str, candles: DataFrame) -> Proposal:
         found = self.technical.propose(pair, candles)
@@ -137,7 +138,13 @@ class AdviserTrendAnalyst:
             return found  # waiting and leaving are the technical analyst's alone, and cost no question
         seen = picture(candles)
         state = regime.label(candles.iloc[-WINDOW:]).iloc[-1]
-        return decide(found, adviser.ask(MODEL, SYSTEM, question(seen, state)), seen)
+        self.waiting[pair, found.candle] = (found, seen, question(seen, state))
+        return replace(found, reason=f"{found.reason}; adviser: not asked", evidence=found.evidence | seen)
+
+    def second_opinion(self, proposal: Proposal) -> Proposal:
+        """The gate asks for this once nothing else stands against the purchase: most proposals find no free seat."""
+        found, seen, asked = self.waiting[proposal.pair, proposal.candle]
+        return decide(found, adviser.ask(MODEL, SYSTEM, asked), seen)
 
 
 class AdviserTrend(GatedStrategy):
