@@ -235,7 +235,7 @@ class GatedStrategy(IStrategy):
         traded = dataframe["volume"].rolling(WINDOW).min() > 0
         gapless = ((span == timedelta(hours=WINDOW - 1)) & traded).tolist()
         for analyst in self.team:
-            actions = []
+            actions, said = [], []
             for end in range(1, len(dataframe) + 1):
                 # The analyst is handed only the past, so it cannot look ahead.
                 seen = dataframe.iloc[max(0, end - WINDOW) : end]
@@ -248,7 +248,11 @@ class GatedStrategy(IStrategy):
                 self.proposals[analyst.name][pair, proposal.candle] = proposal
                 self.complete[pair, proposal.candle] = gapless[end - 1]
                 actions.append(proposal.action)
+                said.append(f"{proposal.confidence!r} {sorted(proposal.evidence.items(), key=repr)!r}")
             dataframe[f"proposal {analyst.name}"] = Series(actions, index=dataframe.index)
+            # The gate reads the confidence, and some exits read the evidence. They stand beside the candles so
+            # that the look-ahead check compares them as well: nothing else reads this column.
+            dataframe[f"said {analyst.name}"] = Series(said, index=dataframe.index)
         # What the gate needs to know about the market. It is worked out here, not by an analyst.
         dataframe["condition"], dataframe["reach"] = regime.label(dataframe), regime.reach(dataframe)
         market = dataframe.set_index("date")[["condition", "reach"]]

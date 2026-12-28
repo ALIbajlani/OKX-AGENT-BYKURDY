@@ -38,7 +38,7 @@
 | ما نوع الصفقات؟ | شراء ثم بيع فقط (Long). لا بيع على المكشوف، ولا رافعة مالية، ولا زيادة على صفقة مفتوحة |
 | كل كم يقرر؟ | مرة كل ساعة، عند إغلاق شمعة الساعة |
 | هل هو ذكاء اصطناعي؟ | لا. كل القرارات **قواعد ثابتة**. توجد استراتيجية واحدة تستشير نموذجاً لغوياً (`AdviserTrend`)، ولم تُشغَّل بنموذج حقيقي بعد |
-| كم استراتيجية؟ | 13: منها 12 تمر عبر إدارة المخاطر، وواحدة للمقارنة فقط |
+| كم استراتيجية؟ | 15: منها 14 تمر عبر إدارة المخاطر، وواحدة للمقارنة فقط |
 | هل يربح؟ | **لا دليل على ذلك.** المرجع انتهى عند ‎+36.50 USDT في 28 شهراً على ست عملات، وهي نتيجة داخل مجال الحظ |
 
 **المبدأ الأساسي:** المحلل يقترح فقط، وإدارة المخاطر تقرر، والسجل يحفظ. لا تستطيع أي استراتيجية تغيير حجم الصفقة أو وقف الخسارة أو حدود المخاطر.
@@ -195,6 +195,8 @@
 | 11 | `SlowTrend4h` | المرجع على شموع 4 ساعات | أسوأ من المرجع |
 | 12 | `AdviserTrend` | المرجع + اعتراض نموذج لغوي | لم تُشغَّل بعد |
 | 13 | `EmaCrossDemo` | تقاطع متوسطات تعليمي | فشلت، **لا يُسمح لها بالتداول** |
+| 14 | `RegimeVolatility` | المرجع + حالة السوق وتقلبه، بثقة متدرجة | أسوأ من المرجع (التجربة 26: ‎+26.66 مقابل ‎+36.50) |
+| 15 | `TimeframeConsensus` | المرجع + اتفاق شموع 4 ساعات المغلقة | تساوي المرجع بصفقات أقل (التجربة 27: ‎+36.13) |
 
 كيف ترتبط ببعضها:
 
@@ -207,7 +209,9 @@ AgentSlowTrend (baseline)
   |-- AdviserTrend     + language model may object
   |-- SlowTrendTrail   + trailing exit
   |-- SlowTrendTimed   + time exit
-  '-- SlowTrend4h      same rule, decided every 4 hours
+  |-- SlowTrend4h      same rule, decided every 4 hours
+  |-- RegimeVolatility + the market must be a trend, graded confidence
+  '-- TimeframeConsensus + the closed 4-hour candles must agree
 
 RegimeTrend ------.
                   +--> Portfolio (both under one risk gate)
@@ -672,7 +676,7 @@ proposal --> refused  --> recorded with its reasons
 
 | الاسم | الوظيفة |
 |---|---|
-| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (612) |
+| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (640) |
 | `dashboard.ps1` | اللوحة |
 | `ui.ps1` | FreqUI |
 | `backtest.ps1 --strategy AgentSlowTrend --timerange 20240117-20260519` | اختبار على فترة الدراسة |
@@ -743,7 +747,7 @@ OKX-AGENT-BYKURDY/
 |   |-- ui_setup.py           creates the FreqUI login
 |   '-- execution.py          order book, connected to nothing
 |-- user_data/
-|   |-- strategies/           the 13 strategies
+|   |-- strategies/           the 15 strategies
 |   |-- config.json           Freqtrade settings
 |   |-- decisions.sqlite      the journal of decisions
 |   |-- experiments.sqlite    the numbered experiments
@@ -755,7 +759,7 @@ OKX-AGENT-BYKURDY/
 |-- dashboard/                the page itself (HTML, CSS, JS)
 |-- docs/                     AUDIT.md (defects), LAB-NOTEBOOK.md (history)
 |-- scripts/                  the commands above
-'-- tests/                    612 tests
+'-- tests/                    640 tests
 ```
 
 </div>

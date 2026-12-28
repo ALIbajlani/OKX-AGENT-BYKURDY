@@ -14,7 +14,7 @@ from freqtrade.optimize.analysis.lookahead import LookaheadAnalysis
 from freqtrade.util import get_progress_tracker
 from pandas import Timedelta
 
-from okx_agent import backtest, journal, market_data, safety
+from okx_agent import backtest, gated, journal, market_data, safety
 from okx_agent.analyst import WINDOW
 
 
@@ -55,19 +55,46 @@ def check(
         finally:
             journal.JOURNAL = kept
     found = analysis.current_analysis
+    # Only for a strategy of the project that trades through the gate: there the seats and the limits are
+    # shared by all pairs, and that is what a run with one pair alone cannot repeat.
+    seats = by_the_gate(analysis) if folder is None and not gated.ungated(strategy) else {"entries": 0, "exits": 0}
+    changed = {
+        "entries": found.false_entry_signals - seats["entries"],
+        "exits": found.false_exit_signals - seats["exits"],
+        "columns": sorted(found.false_indicators),
+    }
     return {
         "strategy": strategy,
         "first": first.isoformat(),
         "last": last.isoformat(),
         "signals": found.total_signals,
         "enough": found.total_signals >= FEWEST,
-        "looks_ahead": bool(found.has_bias),
-        "changed": {
-            "entries": found.false_entry_signals,
-            "exits": found.false_exit_signals,
-            "columns": sorted(found.false_indicators),
-        },
+        "looks_ahead": bool(changed["entries"] or changed["exits"] or changed["columns"]),
+        "changed": changed,
+        "by_the_gate": seats,
     }
+
+
+def by_the_gate(analysis) -> dict:
+    """Trades that came out differently when the prices were cut off, though no signal did.
+
+    Freqtrade repeats the run for each trade with that trade's pair alone, and asks whether a trade opens and
+    closes at the same hours. Behind the gate that also depends on the other pairs: with both seats taken a
+    purchase waits, and alone it does not. So a trade at another hour is counted as reading ahead only when
+    something the strategy worked out differs between the two runs: every column of every hour they share,
+    and the gate writes each proposal there whole (its action, its confidence, its evidence). Where all of it
+    is the same, the trade moved for a reason that is not in the prices, and it is counted here. The shared
+    seats are the usual one; the limits on the whole account are the others.
+    """
+    whole, found = analysis.full_varHolder.indicators, {"entries": 0, "exits": 0}
+    for kind, holders, column in (("entries", analysis.entry_varHolders, "open_date"), ("exits", analysis.exit_varHolders, "close_date")):
+        for holder in holders:
+            result = getattr(holder, "result", None)
+            if not result or LookaheadAnalysis.report_signal(result, column, holder.compared_dt):
+                continue  # a trade that was skipped, or one that came out at the same hour
+            if all(whole[pair].loc[cut.index].compare(cut).empty for pair, cut in holder.indicators.items()):
+                found[kind] += 1
+    return found
 
 
 def report(found: dict) -> str:
@@ -75,9 +102,13 @@ def report(found: dict) -> str:
     if not found["enough"]:
         return f"NOT CHECKED: {found['strategy']} made only {found['signals']} trades from {span}, too few to check."
     if not found["looks_ahead"]:
+        seats = found.get("by_the_gate", {})
+        moved = seats.get("entries", 0) + seats.get("exits", 0)
         return (
-            f"CLEAN: {found['signals']} trades of {found['strategy']} ({span}) come out the same"
-            " when the later prices are cut off. This does not say the strategy is any good."
+            f"CLEAN: the signals behind {found['signals']} trades of {found['strategy']} ({span}) come out the same"
+            " when the later prices are cut off."
+            + (f" {moved} openings or closings fall at another hour when the pair runs alone, though nothing the strategy worked out changed: the gate's seats and limits are shared by all pairs." if moved else "")
+            + " This does not say the strategy is any good."
         )
     changed = found["changed"]
     return (
