@@ -38,7 +38,7 @@
 | ما نوع الصفقات؟ | شراء ثم بيع فقط (Long). لا بيع على المكشوف، ولا رافعة مالية، ولا زيادة على صفقة مفتوحة |
 | كل كم يقرر؟ | مرة كل ساعة، عند إغلاق شمعة الساعة |
 | هل هو ذكاء اصطناعي؟ | لا. كل القرارات **قواعد ثابتة**. توجد استراتيجية واحدة تستشير نموذجاً لغوياً (`AdviserTrend`)، ولم تُشغَّل بنموذج حقيقي بعد |
-| كم استراتيجية؟ | 17، وكلها تمر عبر إدارة المخاطر |
+| كم استراتيجية؟ | 18، وكلها تمر عبر إدارة المخاطر |
 | هل يربح؟ | **لا دليل على ذلك.** المرجع انتهى عند ‎+36.50 USDT في 28 شهراً على ست عملات، وهي نتيجة داخل مجال الحظ |
 
 **المبدأ الأساسي:** المحلل يقترح فقط، وإدارة المخاطر تقرر، والسجل يحفظ. لا تستطيع أي استراتيجية تغيير حجم الصفقة أو وقف الخسارة أو حدود المخاطر.
@@ -199,6 +199,7 @@
 | 15 | `TimeframeConsensus` | المرجع + اتفاق شموع 4 ساعات المغلقة | تساوي المرجع بصفقات أقل (التجربة 27: ‎+36.13) |
 | 16 | `SlowTrendRanked` | المرجع + اختيار المرشح بالمقارنة حين تقل المقاعد | لا فرق واضح (التجربة 29: ‎+39.22 مقابل ‎+36.50) |
 | 17 | `PortfolioRanked` | محللا `Portfolio` + اختيار بالمقارنة | خاسرة (التجربة 30: ‎-18.60) |
+| 18 | `SlowTrendML` | المرجع + نموذج إحصائي يعترض (يحتاج `scikit-learn`) | أسوأ من المرجع (التجربة 31: ‎+13.61) |
 
 كيف ترتبط ببعضها:
 
@@ -680,7 +681,7 @@ proposal --> refused  --> recorded with its reasons
 
 | الاسم | الوظيفة |
 |---|---|
-| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (651) |
+| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (658) |
 | `dashboard.ps1` | اللوحة |
 | `ui.ps1` | FreqUI |
 | `backtest.ps1 --strategy AgentSlowTrend --timerange 20240117-20260519` | اختبار على فترة الدراسة |
@@ -751,7 +752,7 @@ OKX-AGENT-BYKURDY/
 |   |-- ui_setup.py           creates the FreqUI login
 |   '-- execution.py          order book, connected to nothing
 |-- user_data/
-|   |-- strategies/           the 17 strategies
+|   |-- strategies/           the 18 strategies
 |   |-- config.json           Freqtrade settings
 |   |-- decisions.sqlite      the journal of decisions
 |   |-- experiments.sqlite    the numbered experiments
@@ -763,7 +764,7 @@ OKX-AGENT-BYKURDY/
 |-- dashboard/                the page itself (HTML, CSS, JS)
 |-- docs/                     AUDIT.md (defects), LAB-NOTEBOOK.md (history)
 |-- scripts/                  the commands above
-'-- tests/                    651 tests
+'-- tests/                    658 tests
 ```
 
 </div>

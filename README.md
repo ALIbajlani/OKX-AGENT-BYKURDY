@@ -533,6 +533,7 @@ powershell -ExecutionPolicy Bypass -File scripts\journal-out.ps1
 | `okx_agent\versus.py` | مقارنة التداول التجريبي باختبار للساعات نفسها |
 | `okx_agent\digest.py` و`scripts\journal-out.ps1` و`user_data\journal_digest.json` | خلاصة السجل التي تُرفع بدله، وإخراج السجل من Git بعد نسخة احتياطية |
 | `requirements-adviser.txt` | الحزمة الاختيارية للمستشار |
+| `requirements-ml.txt` | الحزمة الاختيارية للاستراتيجية `SlowTrendML` فقط (`scikit-learn`) |
 | `okx_agent\fetch_okx.py` و`scripts\fetch.ps1` | تنزيل ملفات الشموع العامة من OKX |
 | `scripts\prune.ps1` | حذف قرارات الاختبارات القديمة من السجل الكبير |
 | `okx_agent\replay.py` | آلة الزمن |

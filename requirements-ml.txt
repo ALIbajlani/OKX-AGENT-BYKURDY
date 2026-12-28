@@ -1,0 +1,5 @@
+# Optional. Only the strategy SlowTrendML needs it: without it that strategy cannot be loaded, and nothing else changes.
+# Install with: uv pip install --python .venv\Scripts\python.exe -r requirements-ml.txt
+scikit-learn==1.10.0
+narwhals==2.31.0
+threadpoolctl==3.8.0
