@@ -18,7 +18,7 @@ from okx_agent import backtest, journal, market_data, safety
 from okx_agent.analyst import WINDOW
 
 
-DAYS, TRADES, FEWEST = 45, 8, 3  # every trade checked costs two more backtests, so only the newest days
+DAYS, TRADES, FEWEST = 45, 8, 3  # every trade checked costs two more backtests, so only the newest days that may be studied
 
 
 def check(
@@ -28,9 +28,17 @@ def check(
     """`folder` is where the strategy file is, when it is not among the project's own."""
     pairs = safety.effective_config()["exchange"]["pair_whitelist"]
     local = market_data.LocalOkxCandles(data or market_data.OKX_DATA)
-    start, last = market_data.unbroken([local.candles(pair, "1h") for pair in pairs])
+    candles = [local.candles(pair, "1h") for pair in pairs]
+    start, last = market_data.unbroken(candles)
+    # The check stops where the kept-aside period begins. It only asks whether signals change, never how a
+    # trade ended, but the prices of that period are read by nothing before an idea is judged on them.
+    cut = backtest.line(candles)
+    if cut is not None:
+        last = min(last, cut - market_data.HOUR)
     first = max(start + WINDOW * market_data.HOUR, last - Timedelta(days=days))
-    options = ["--strategy", strategy, "--timerange", f"{int(first.timestamp())}-{int(last.timestamp()) + 3600}"]
+    # Freqtrade reads up to the second it is given, that second included: so one second less than the next hour,
+    # or the candle that opens at the line would be read.
+    options = ["--strategy", strategy, "--timerange", f"{int(first.timestamp())}-{int(last.timestamp()) + 3599}"]
     options += ["--cache", "none", "--export", "none"] + (["--datadir", str(data)] if data else [])
     options += ["--strategy-path", str(folder)] if folder else []
     config, exchange = backtest.prepare(options, instruments)

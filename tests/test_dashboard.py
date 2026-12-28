@@ -150,7 +150,7 @@ def test_an_older_journal_gains_the_new_column_and_keeps_its_rows(tmp_path):
     old = journal.connect(path)
     old.execute("ALTER TABLE decisions DROP COLUMN closed")
     old.execute(
-        "INSERT INTO decisions VALUES (1,'dry_run','a','2026-01-01','BTC/USDT','buy',1,'r','{}',1,'','x',0,0,NULL,NULL)"
+        "INSERT INTO decisions VALUES (1,'dry_run','a','2026-01-01','BTC/USDT','buy',1,'r','{}',1,'','x',0,0,NULL,NULL,NULL,NULL,NULL)"
     )
     old.close()
     db = journal.connect(path)

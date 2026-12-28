@@ -50,6 +50,27 @@ STRICTER = {
 }  # fmt: skip
 
 
+def written(limits: Limits) -> dict:
+    """The limits as plain values for a record, times in seconds. `read_back` gives the same limits again."""
+    return {
+        name: list(value) if isinstance(value, tuple) else value.total_seconds() if isinstance(value, timedelta) else value
+        for name, value in vars(limits).items()
+    }
+
+
+def read_back(record: dict) -> Limits:
+    """The limits a record was written with. A name this program does not know is an error, not a guess."""
+    usual = Limits()
+    unknown = sorted(set(record) - set(vars(usual)))
+    if unknown:
+        raise ValueError(f"the record names limits this program does not know: {', '.join(unknown)}")
+    return Limits(**{
+        name: tuple(value) if isinstance(getattr(usual, name), tuple)
+        else timedelta(seconds=value) if isinstance(getattr(usual, name), timedelta) else value
+        for name, value in record.items()
+    })  # fmt: skip
+
+
 def load_limits(path: Path | None = None) -> Limits:
     """The built-in limits, made stricter by user_data/risk.local.json if it exists."""
     path, built_in = path or LOCAL, Limits()
@@ -143,16 +164,45 @@ def review(
     linked_exposure: float,  # USDT already in open trades of pairs that move with this one
     limits: Limits = Limits(),
 ) -> Verdict:
-    age = now - (proposal.candle + timedelta(hours=1))
+    day_loss, drawdown, recent_loss = account(proposal.pair, now, closed, limits)
+    return decide(
+        proposal, stake, now, open_pairs, day_loss=day_loss, drawdown=drawdown, recent_loss=recent_loss,
+        exposure=exposure, complete=complete, halted=halted, reach=reach, condition=condition,
+        linked_exposure=linked_exposure, limits=limits,
+    )  # fmt: skip
+
+
+def account(pair: str, now: datetime, closed: list[ClosedTrade], limits: Limits = Limits()) -> tuple[float, float, bool]:
+    """What the closed trades say: USDT lost today, how far the total is under its best, a recent loss on the pair."""
     day_loss = -sum(t.profit for t in closed if t.closed.date() == now.date())
     total = best = 0.0
     for trade in sorted(closed, key=lambda t: t.closed):
         total += trade.profit
         best = max(best, total)
-    recent_loss = any(
-        t.pair == proposal.pair and t.profit < 0 and now - t.closed < limits.cooldown
-        for t in closed
-    )
+    recent_loss = any(t.pair == pair and t.profit < 0 and now - t.closed < limits.cooldown for t in closed)
+    return day_loss, best - total, recent_loss
+
+
+def decide(
+    proposal: Proposal,
+    stake: float,
+    now: datetime,
+    open_pairs: list[str],
+    *,
+    day_loss: float,  # USDT lost in trades closed today
+    drawdown: float,  # how far the total of all closed trades is under the best it has been
+    recent_loss: bool,  # a loss on this pair that is not yet a cooldown old
+    exposure: float,
+    complete: bool,
+    halted: bool,
+    reach: float,
+    condition: str,
+    linked_exposure: float,
+    limits: Limits = Limits(),
+) -> Verdict:
+    """The sixteen rules, on the facts alone. `review` works the facts out of the closed trades and asks here,
+    and a recorded decision can be put to the same rules again from the facts written beside it."""
+    age = now - (proposal.candle + timedelta(hours=1))
     # Written as "must hold" so that a NaN fails its rule instead of slipping past it.
     rules = {
         "buying is switched off": halted is False,
@@ -167,8 +217,8 @@ def review(
         "already holding this pair": proposal.pair not in open_pairs,
         "too many open trades": len(open_pairs) < limits.max_open_trades,
         "daily loss limit reached": day_loss < limits.max_daily_loss,
-        "drawdown limit reached": best - total < limits.max_drawdown,
-        "cooling down after a loss": not recent_loss,
+        "drawdown limit reached": drawdown < limits.max_drawdown,
+        "cooling down after a loss": recent_loss is False,
         "the market moves too little to cover costs": reach >= limits.min_reach * limits.round_trip_cost,
         "stake above what this market allows": stake <= sized(limits, reach, condition) * 1.001,
         "linked pairs together over the limit": 0 <= linked_exposure

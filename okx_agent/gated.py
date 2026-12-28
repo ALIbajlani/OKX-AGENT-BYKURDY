@@ -23,7 +23,7 @@ from pandas import DataFrame, Series
 
 from okx_agent import journal, live_feed, regime, safety
 from okx_agent.analyst import WINDOW, Proposal
-from okx_agent.risk import ClosedTrade, Verdict, load_limits, review, room, silent, stop, stopped
+from okx_agent.risk import ClosedTrade, Verdict, account, load_limits, review, room, silent, stop, stopped, written
 
 
 logger = logging.getLogger(__name__)
@@ -136,8 +136,16 @@ class GatedStrategy(IStrategy):
         # Candles that had not arrived when the engine asked about them, and the hour the journal was last swept in.
         self.late: set[tuple] = set()
         self.swept = None
+        # What decided in this run, for whoever reads its decisions later: the code and the limits.
+        # A mark that cannot be worked out is left empty: it describes the run and decides nothing.
+        self.marks, self.ranked = {"code": _code(name)}, set()
+        try:
+            self.marks["limits"] = written(self.limits)
+        except Exception:
+            logger.exception("The limits of %s could not be written beside its run", name)
         if self.live:
             self.journal.period(self.started)
+            self.journal.mark(self.started, **self.marks)
             self._resume()
 
     def _resume(self) -> None:
@@ -220,6 +228,7 @@ class GatedStrategy(IStrategy):
         pair = metadata["pair"]
         if not self.live and len(dataframe) > WINDOW:
             self.journal.period(dataframe["date"].iloc[WINDOW], dataframe["date"].iloc[-1])
+            self.journal.mark(self.started, **self.marks)
         # A window with a missing hour spans more time than its number of candles. Freqtrade may
         # have filled the hole with invented candles, and those are the ones with no volume.
         span = dataframe["date"] - dataframe["date"].shift(WINDOW - 1)
@@ -283,7 +292,7 @@ class GatedStrategy(IStrategy):
             where = f"{pair}: the proposal of {candle:%F %H:%M} to buy was never put to the gate"
             try:
                 stake = self._stake(pair, candle, holding, self.limits.max_stake)
-                verdict = self._verdict(proposal, stake, ended, holding)
+                verdict, facts = self._judged(proposal, stake, ended, holding)
             except Exception as error:
                 logger.exception("%s, and the risk layer could not be asked about it", where)
                 journal.incident("journal", f"{where}, and the risk layer could not be asked about it: {error!r}", self.patience)
@@ -292,11 +301,13 @@ class GatedStrategy(IStrategy):
                 # Every seat was taken when the hour began, and one came free in it only after the engine
                 # had dropped the signal. As things stand now nothing is in the way, but then the seats were.
                 verdict = Verdict(False, ("too many open trades",))
+                facts["seats_were_taken"] = True  # so that the rules, asked again from these facts, answer the same
             if verdict.approved:
                 # No limit stood in the way. A purchase that did not happen is never written as approved.
                 journal.incident("journal", f"{where}, and no limit explains why", self.patience)
             else:
-                self.journals[analyst.name].record(proposal, verdict)
+                self.journals[analyst.name].record(proposal, verdict, facts, ended)
+                self._outranked(analyst.name, pair, candle)
 
     def _facts(self, pair: str, candle: datetime, holding: list) -> tuple[float, str, float]:
         """The usual day's range, the state of the market, and USDT held in pairs that move with this one."""
@@ -345,19 +356,51 @@ class GatedStrategy(IStrategy):
 
     def _verdict(self, proposal, stake: float, now: datetime, holding: list):
         """What the risk layer says to a proposal, given the trades that are open and those that have closed."""
+        return self._judged(proposal, stake, now, holding)[0]
+
+    def _judged(self, proposal, stake: float, now: datetime, holding: list) -> tuple[Verdict, dict]:
+        """The risk layer's answer, and the facts it was asked with, as they are written beside the decision."""
         closed = [
             ClosedTrade(t.pair, t.close_date_utc, t.close_profit_abs)
             for t in Trade.get_trades_proxy(is_open=False)
         ]
         reach, condition, linked = self._facts(proposal.pair, proposal.candle, holding)
-        return review(
-            proposal, stake, now, [t.pair for t in holding], closed,
-            exposure=sum(t.stake_amount for t in holding),
-            complete=self.complete[proposal.pair, proposal.candle],
-            halted=bool(self.live and stopped()),
-            reach=reach, condition=condition, linked_exposure=linked,
-            limits=self.limits,
-        )  # fmt: skip
+        open_pairs = [t.pair for t in holding]
+        asked = {
+            "exposure": float(sum(t.stake_amount for t in holding)),
+            "complete": bool(self.complete[proposal.pair, proposal.candle]),
+            "halted": bool(self.live and stopped()),
+            "reach": reach, "condition": condition, "linked_exposure": linked,
+        }  # fmt: skip
+        verdict = review(proposal, stake, now, open_pairs, closed, **asked, limits=self.limits)
+        # The same three numbers the review worked out of the closed trades, so the rules can be asked again
+        # from the record alone. They are written, never decided on: the answer above is the one that counts.
+        day_loss, drawdown, recent_loss = account(proposal.pair, now, closed, self.limits)
+        facts = asked | {
+            "stake": float(stake), "now": now.isoformat(), "open_pairs": open_pairs,
+            "day_loss": float(day_loss), "drawdown": float(drawdown), "recent_loss": bool(recent_loss),
+        }  # fmt: skip
+        return verdict, facts
+
+    def _outranked(self, chosen: str, pair: str, candle: datetime) -> None:
+        """Writes down every other analyst's proposal to buy this candle: only the first in the team was put to the gate.
+
+        Once for a candle, and never in the way of the decision: a line that cannot be written is an incident,
+        and it is tried again at the next question.
+        """
+        if (pair, candle) in self.ranked:
+            return
+        try:
+            for analyst in self.team:
+                proposal = self.proposals[analyst.name].get((pair, candle))
+                if analyst.name != chosen and proposal and proposal.action == "buy":
+                    self.journals[analyst.name].outranked(
+                        proposal, chosen, "another analyst stands earlier in the team, and its proposal was the one put to the gate"
+                    )
+            self.ranked.add((pair, candle))
+        except Exception as error:
+            logger.exception("The other proposals for %s could not be written down", pair)
+            self._incident("journal", f"{pair}: the other analysts' proposals of {candle} could not be written down: {error!r}", ("candidates", pair, candle))
 
     def _heard(self, tag: str, proposal):
         """The proposal once its analyst has asked for a second opinion, where it has one to ask.
@@ -391,11 +434,12 @@ class GatedStrategy(IStrategy):
                     self.late.add((pair, candle))
                     journal.incident("market data", f"{pair}: the candle of {candle:%F %H:%M} has not arrived, so nothing is bought on the one before it", self.patience)
                 return False
-            verdict = self._verdict(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
+            verdict, facts = self._judged(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
             if verdict.approved:
                 proposal = self._heard(entry_tag, proposal)
-                verdict = self._verdict(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
-            self.journals[entry_tag].record(proposal, verdict)
+                verdict, facts = self._judged(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
+            self.journals[entry_tag].record(proposal, verdict, facts, current_time)
+            self._outranked(entry_tag, pair, candle)
             if side == "long" and verdict.approved:
                 self.pending[pair, proposal.candle] = entry_tag
             return side == "long" and verdict.approved
@@ -438,6 +482,30 @@ class GatedStrategy(IStrategy):
         reason = trade.exit_reason or order.ft_order_side
         if not own.close(pair, reason, result.profit_ratio, result.profit_abs, current_time, number):
             journal.incident("journal", f"{pair}: the result of trade {number} found no decision to be written to", self.patience)
+        # Leaving has a line of its own, with what the analyst said when it was the one to leave.
+        try:
+            hour = current_time.replace(minute=0, second=0, microsecond=0)
+            proposal = self.proposals.get(trade.enter_tag, {}).get((pair, hour - timedelta(hours=1)))
+            by_analyst = proposal is not None and reason in ("exit_signal", "gave_up")
+            own.left(
+                pair, reason, result.profit_ratio, result.profit_abs, current_time, number,
+                said=proposal.reason if by_analyst else "", evidence=proposal.evidence if by_analyst else None,
+                rate=float(order.safe_price), hours=(current_time - trade.open_date_utc).total_seconds() / 3600,
+            )  # fmt: skip
+        except Exception as error:
+            logger.exception("Leaving trade %s of %s could not be written down", number, pair)
+            self._incident("journal", f"{pair}: leaving trade {number} could not be written down: {error!r}", ("exit", pair, number))
+
+
+def _code(strategy: str) -> str | None:
+    """The fingerprint of the code, the limits and the configuration that decide, as the experiments keep it."""
+    try:
+        from okx_agent import evaluate  # here and not above: evaluate builds on this module
+
+        return evaluate.version(STRATEGIES / f"{strategy}.py")
+    except Exception:
+        logger.exception("The code of %s could not be fingerprinted", strategy)
+        return None
 
 
 def _names(node: ast.AST, name: str) -> bool:

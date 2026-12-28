@@ -1,6 +1,7 @@
 """The record of every purchase that reached the risk gate, and how it ended."""
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import sys
@@ -20,6 +21,10 @@ EXPERIMENTS = JOURNAL.with_name("experiments.sqlite")
 label: str | None = None  # names the runs of an experiment, so they are told apart from plain backtests
 LIVE = "dry_run"  # a paper-trading run is called "dry_run <Strategy>", one for each strategy
 CLEARED = ("backtest", "trial", "versus")  # the kinds of run that `prune` may take away. Experiments and paper trading stay
+# The shape of the journal. 1: decisions, runs, incidents. 2: every decision has a name of its own and the
+# facts the gate judged it on, every exit and every candidate that lost its place has a line, a run says
+# which code and limits decided. Only ever added to: an older program still reads and writes a newer file.
+VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY,
@@ -38,13 +43,47 @@ CREATE TABLE IF NOT EXISTS decisions (
     profit_usdt REAL,
     closed TEXT,                 -- when the simulated trade closed
     trade_id INTEGER,            -- Freqtrade's number of the trade this purchase became, once its order was filled
-    state TEXT                   -- 'unfilled': approved, and no order of it was ever filled. Empty otherwise
+    state TEXT,                  -- 'unfilled': approved, and no order of it was ever filled. Empty otherwise
+    decision_id TEXT,            -- the name of this decision everywhere: exits, candidates and advice point to it
+    decided TEXT,                -- the moment the gate answered
+    facts TEXT                   -- JSON: what the sixteen rules were asked with. Empty for decisions of before version 2
 );
+CREATE TABLE IF NOT EXISTS exits (       -- one line for every trade that was left, beside the result on its decision
+    id INTEGER PRIMARY KEY,
+    run TEXT NOT NULL,
+    decision_id TEXT,            -- the purchase this trade came from, empty when none was found
+    trade_id INTEGER,
+    analyst TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    decided TEXT NOT NULL,       -- when the trade was left
+    reason TEXT NOT NULL,        -- 'exit_signal', 'gave_up', 'stop_loss', ...
+    said TEXT NOT NULL,          -- what the analyst said about the hour it was left in, when it was the one to leave
+    evidence TEXT NOT NULL,      -- the numbers it looked at then
+    rate REAL,                   -- the price it was left at
+    hours REAL,                  -- how long it was held
+    profit_ratio REAL,
+    profit_usdt REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_exit_of_a_trade ON exits (run, pair, trade_id, decided);
+CREATE TABLE IF NOT EXISTS candidates (  -- purchases proposed for a candle that another analyst's proposal went before
+    id INTEGER PRIMARY KEY,
+    run TEXT NOT NULL,
+    analyst TEXT NOT NULL,
+    candle TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    reason TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    chosen TEXT NOT NULL,        -- the analyst whose proposal was put to the gate instead
+    why TEXT NOT NULL            -- why this one was not the one
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_candidate ON candidates (run, analyst, pair, candle);
 CREATE TABLE IF NOT EXISTS runs (
     run TEXT PRIMARY KEY,
     first TEXT NOT NULL,         -- when the run could first trade
     last TEXT,                   -- the last candle, empty while the run is live
-    strategy TEXT                -- the strategy that ran, empty for a run from before this was written down
+    strategy TEXT,               -- the strategy that ran, empty for a run from before this was written down
+    marks TEXT                   -- JSON: the journal's version, and the fingerprints of the code and the limits that decided
 );
 -- Every new decision first looks for the one before it in its run, and the page reads one run at a time.
 CREATE INDEX IF NOT EXISTS decisions_of_a_run ON decisions (run, pair, candle);
@@ -88,11 +127,34 @@ def connect(path: Path, patience: float = PATIENCE) -> sqlite3.Connection:
     # Paper trading, the dashboard and a backtest write here together: a writer waits for the other, it does not give up.
     db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=patience)
     db.executescript(SCHEMA)
-    added = (("decisions", "closed", "TEXT"), ("runs", "strategy", "TEXT"), ("decisions", "trade_id", "INTEGER"), ("decisions", "state", "TEXT"))
+    added = (
+        ("decisions", "closed", "TEXT"), ("runs", "strategy", "TEXT"), ("decisions", "trade_id", "INTEGER"),
+        ("decisions", "state", "TEXT"), ("decisions", "decision_id", "TEXT"), ("decisions", "decided", "TEXT"),
+        ("decisions", "facts", "TEXT"), ("runs", "marks", "TEXT"),
+    )  # fmt: skip
     for table, column, kind in added:  # added after the first version
         if column not in [found[1] for found in db.execute(f"PRAGMA table_info({table})")]:
-            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            try:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            except sqlite3.OperationalError as error:
+                if "duplicate column name" not in str(error):  # another program added it in this very moment
+                    raise
+    # After the columns: a file of before version 2 has the table and not yet the column the index is on.
+    db.execute("CREATE INDEX IF NOT EXISTS decisions_by_name ON decisions (decision_id)")
+    if db.execute("PRAGMA user_version").fetchone()[0] < VERSION:
+        db.execute(f"PRAGMA user_version = {VERSION}")
     return db
+
+
+def name(run: str, analyst: str, pair: str, candle: str, nth: int) -> str:
+    """The name of a decision: the same run, analyst, pair, candle and turn always give the same name.
+
+    A decision can be found again from what it was about, and a run that goes on after a restart names the
+    next answer as it would have. A backtest run again is another run, with other names: its start is part of
+    what it is called. `nth` counts the answers of one candle: the gate may answer the same proposal
+    differently later in the hour, and each answer is a decision of its own.
+    """
+    return "d-" + hashlib.sha256("|".join((run, analyst, pair, candle, str(nth))).encode()).hexdigest()[:20]
 
 
 def registry(path: Path | None = None, old: Path | None = None) -> sqlite3.Connection:
@@ -174,22 +236,75 @@ class Journal:
             (self.run, first.isoformat(), last and last.isoformat(), self.strategy),
         )
 
-    def record(self, p: Proposal, verdict: Verdict) -> None:
-        """Repeated identical answers are skipped: live trading asks every few seconds."""
-        answer = (int(verdict.approved), "; ".join(verdict.reasons))
-        last = self.db.execute(
-            "SELECT approved, risk_reasons FROM decisions WHERE run=? AND pair=? AND candle=?"
-            " ORDER BY id DESC LIMIT 1",
-            (self.run, p.pair, p.candle.isoformat()),
-        ).fetchone()
-        if last == answer:
+    def mark(self, at: datetime, **marks) -> None:
+        """What decides in this run from `at` on. A start that changes nothing adds nothing, and nothing written is changed.
+
+        Paper trading is one run through every restart, and the code or the limits may differ after one. So
+        each start that differs is kept with its moment, and a decision is read with the marks in force then.
+        """
+        found = self.db.execute("SELECT marks FROM runs WHERE run=?", (self.run,)).fetchone()
+        if found is None:
             return
+        kept = json.loads(found[0]) if found[0] else {"journal": VERSION, "starts": []}
+        starts = kept.setdefault("starts", [])
+        if starts and {name: value for name, value in starts[-1].items() if name != "at"} == marks:
+            return
+        starts.append({"at": at.isoformat()} | marks)
+        self.db.execute("UPDATE runs SET marks=? WHERE run=?", (json.dumps(kept, sort_keys=True), self.run))
+
+    def record(self, p: Proposal, verdict: Verdict, facts: dict | None = None, decided: datetime | None = None) -> str | None:
+        """Writes one answer of the gate and gives the name of the decision.
+
+        Repeated identical answers are skipped: live trading asks every few seconds. `facts` is what the
+        rules were asked with, so that the answer can be worked out again from the line alone.
+        """
+        answer = (int(verdict.approved), "; ".join(verdict.reasons))
+        candle = p.candle.isoformat()
+        before = self.db.execute(
+            "SELECT approved, risk_reasons, decision_id FROM decisions WHERE run=? AND pair=? AND candle=? ORDER BY id",
+            (self.run, p.pair, candle),
+        ).fetchall()
+        if before and before[-1][:2] == answer:
+            return before[-1][2]
+        named = name(self.run, self.analyst, p.pair, candle, len(before))
         self.db.execute(
             "INSERT INTO decisions (run, analyst, candle, pair, action, confidence, reason,"
-            " evidence, approved, risk_reasons) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " evidence, approved, risk_reasons, decision_id, decided, facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                self.run, self.analyst, p.candle.isoformat(), p.pair, p.action, p.confidence,
-                p.reason, json.dumps(p.evidence), *answer,
+                self.run, self.analyst, candle, p.pair, p.action, p.confidence,
+                p.reason, json.dumps(p.evidence), *answer, named, decided and decided.isoformat(),
+                None if facts is None else json.dumps(facts, sort_keys=True),
+            ),
+        )  # fmt: skip
+        return named
+
+    def outranked(self, p: Proposal, chosen: str, why: str) -> None:
+        """A purchase that was proposed and never put to the gate, because another analyst's proposal went first."""
+        self.db.execute(
+            "INSERT OR IGNORE INTO candidates (run, analyst, candle, pair, confidence, reason, evidence, chosen, why)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (self.run, self.analyst, p.candle.isoformat(), p.pair, p.confidence, p.reason, json.dumps(p.evidence), chosen, why),
+        )
+
+    def left(
+        self, pair: str, reason: str, ratio: float, usdt: float, decided: datetime, trade_id: int | None,
+        said: str = "", evidence: dict | None = None, rate: float | None = None, hours: float | None = None,
+    ) -> None:  # fmt: skip
+        """One line for a trade that was left. Said twice for the same trade and moment, it is written once."""
+        if trade_id is None and self.db.execute(
+            "SELECT 1 FROM exits WHERE run=? AND pair=? AND trade_id IS NULL AND decided=?", (self.run, pair, decided.isoformat())
+        ).fetchone():
+            return  # the index tells two lines apart by the trade's number, and this trade has none
+        found = self.db.execute(
+            "SELECT decision_id FROM decisions WHERE run=? AND pair=? AND trade_id=? ORDER BY id DESC LIMIT 1",
+            (self.run, pair, trade_id),
+        ).fetchone()
+        self.db.execute(
+            "INSERT OR IGNORE INTO exits (run, decision_id, trade_id, analyst, pair, decided, reason, said, evidence,"
+            " rate, hours, profit_ratio, profit_usdt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                self.run, found and found[0], trade_id, self.analyst, pair, decided.isoformat(), reason, said,
+                json.dumps(evidence or {}), rate, hours, ratio, usdt,
             ),
         )  # fmt: skip
 
@@ -284,6 +399,8 @@ def prune(keep: int = 1, really: bool = False, path: Path | None = None) -> dict
         try:
             for run, _ in going:
                 db.execute("DELETE FROM decisions WHERE run=?", (run,))
+                db.execute("DELETE FROM exits WHERE run=?", (run,))
+                db.execute("DELETE FROM candidates WHERE run=?", (run,))
                 db.execute("DELETE FROM runs WHERE run=?", (run,))
             db.execute("COMMIT")
         except BaseException:
