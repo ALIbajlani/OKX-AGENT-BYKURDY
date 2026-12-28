@@ -1,0 +1,4 @@
+# Optional. Only the strategy AdviserTrend needs it: without it the adviser is not heard and nothing is bought.
+# Asking the adviser costs real money: see what a measurement would cost first, with scripts\adviser.ps1 -Estimate AdviserTrend
+# Install with: uv pip install --python .venv\Scripts\python.exe -r requirements-adviser.txt
+anthropic

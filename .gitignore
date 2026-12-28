@@ -7,9 +7,14 @@
 *.pem
 *.key
 
-# Market data, the journal, the adviser's kept answers and the backtest results are kept in Git,
+# Market data, the adviser's kept answers and the backtest results are kept in Git,
 # so that a second computer has them. They hold prices and pretend trades, and no secret.
 # The raw trade files stay out: 21 GB, and GitHub takes no file above 100 MB.
+# The journal grows with every run and cannot be merged: it stays on its computer, and
+# user_data/journal_digest.json travels instead (scripts/journal-out.ps1 takes it out of Git, after a backup).
+user_data/decisions.sqlite
+user_data/backups/decisions*
+user_data/*.part
 user_data/data/okx_raw/*-trades-*.csv
 user_data/logs/*
 user_data/hyperopt_results/

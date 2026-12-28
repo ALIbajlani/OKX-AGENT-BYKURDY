@@ -3,7 +3,7 @@
 A positive rate means that those who bet on a rise pay those who bet on a fall, so it tells how
 crowded the bet on a rise is. It comes from another market than the candles: the swap, not the spot.
 Every file (.csv or .zip) lists every swap on OKX, so they are boiled down once and kept beside the candles.
-Nothing here uses the network.
+Nothing here uses the network. Only in paper trading `load` adds what `live_feed` asked from OKX, in memory.
 """
 
 import hashlib
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from okx_agent import safety
+from okx_agent import live_feed, safety
 from okx_agent.import_okx import RAW
 from okx_agent.market_data import OKX_DATA, LocalOkxCandles
 
@@ -52,13 +52,20 @@ def build(raw: Path = RAW, target: Path | None = None) -> int:
     return len(files)
 
 
-def load(pair: str, folder: Path | None = None) -> pd.Series:
-    """Every known settlement of a pair's swap: its time, and the rate paid then. Empty when there is none."""
+def stored(pair: str, folder: Path | None = None) -> pd.Series:
+    """Every settlement of a pair's swap that the files hold: its time, and the rate paid then. Empty when there is none."""
     kept = (folder or FUNDING) / KEPT
     if not kept.exists():
         return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"), name="rate")
     rows = pd.read_feather(kept)
     return rows[rows["instrument_name"] == swap(pair)].set_index("date")["rate"].sort_index()
+
+
+def load(pair: str, folder: Path | None = None) -> pd.Series:
+    """Every known settlement of a pair's swap. In paper trading, also what OKX gave for the time after the files end."""
+    found = stored(pair, folder)
+    # Only a live run sees live rows: a backtest and its fingerprint rest on the files alone.
+    return live_feed.joined(found, live_feed.funding(pair)) if live_feed.live else found
 
 
 def fingerprint(rates: dict[str, pd.Series]) -> str:

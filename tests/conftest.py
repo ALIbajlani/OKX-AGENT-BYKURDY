@@ -1,6 +1,6 @@
 import pytest
 
-from okx_agent import adviser, compare, evaluate, journal, paper, risk
+from okx_agent import adviser, compare, evaluate, journal, live_feed, paper, risk
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +18,25 @@ def own_files(tmp_path, monkeypatch):
     monkeypatch.setattr(adviser, "asked", 0)
     monkeypatch.setattr(adviser, "quiet_until", 0.0)
     monkeypatch.setattr(adviser, "told", set())
+    # The tests put their own `send` in place, and `no_model` keeps the real one out: the cost needs no yes here.
+    monkeypatch.setattr(adviser, "budget", 10**6)
+    monkeypatch.setattr(adviser, "tally", {"kept": 0, "new": 0, "unheard": 0})
+    monkeypatch.setattr(adviser, "counting", None)
+
+
+@pytest.fixture(autouse=True)
+def no_okx(monkeypatch):
+    """No test may ask the real OKX for funding or swap prices. A test that needs an answer puts its own `read` in place."""
+
+    def refuse(*_, **__):
+        raise AssertionError("a test tried to reach OKX")
+
+    live_feed.reset()
+    monkeypatch.setattr(live_feed, "read", refuse)
+    monkeypatch.setattr(live_feed, "wait", lambda _: None)
+    monkeypatch.setattr(live_feed, "_start", lambda: None)
+    yield
+    live_feed.reset()
 
 
 @pytest.fixture(autouse=True)

@@ -17,7 +17,7 @@ from AgentSlowTrend import SlowTrendAnalyst
 from numpy.lib.stride_tricks import sliding_window_view
 from pandas import DataFrame, Series, Timestamp
 
-from okx_agent import funding
+from okx_agent import funding, live_feed
 from okx_agent.analyst import Proposal
 from okx_agent.gated import GatedStrategy
 
@@ -64,13 +64,16 @@ class FundingTrendAnalyst:
     def __init__(self) -> None:
         self.technical = SlowTrendAnalyst()
         self.rates: dict[str, Series] = {}
+        self.stamps: dict[str, int | None] = {}  # the live feed's stamp when a pair's rates were loaded
 
     def propose(self, pair: str, candles: DataFrame) -> Proposal:
         found = self.technical.propose(pair, candles)
         if found.action != "buy":
             return found  # waiting and leaving are the technical analyst's alone
-        if pair not in self.rates:
-            self.rates[pair] = funding.load(pair)
+        # Paper trading only: the live feed fetches what this candle needs, and its stamp says when to load again.
+        stamp = live_feed.caught_up("funding", pair, found.candle) if live_feed.live else None
+        if pair not in self.rates or self.stamps.get(pair) != stamp:
+            self.rates[pair], self.stamps[pair] = funding.load(pair), stamp
         return decide(found, self.rates[pair])
 
 

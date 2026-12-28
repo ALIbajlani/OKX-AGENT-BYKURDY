@@ -17,7 +17,7 @@ from AgentSlowTrend import SlowTrendAnalyst
 from numpy.lib.stride_tricks import sliding_window_view
 from pandas import DataFrame, Series, Timestamp
 
-from okx_agent import basis
+from okx_agent import basis, live_feed
 from okx_agent.analyst import Proposal
 from okx_agent.gated import GatedStrategy
 
@@ -63,13 +63,16 @@ class BasisTrendAnalyst:
     def __init__(self) -> None:
         self.technical = SlowTrendAnalyst()
         self.hours: dict[str, Series] = {}
+        self.stamps: dict[str, int | None] = {}  # the live feed's stamp when a pair's hours were loaded
 
     def propose(self, pair: str, candles: DataFrame) -> Proposal:
         found = self.technical.propose(pair, candles)
         if found.action != "buy":
             return found  # waiting and leaving are the technical analyst's alone
-        if pair not in self.hours:
-            self.hours[pair] = basis.load(pair)
+        # Paper trading only: the live feed fetches the hour that just closed, and its stamp says when to load again.
+        stamp = live_feed.caught_up("basis", pair, found.candle) if live_feed.live else None
+        if pair not in self.hours or self.stamps.get(pair) != stamp:
+            self.hours[pair], self.stamps[pair] = basis.load(pair), stamp
         return decide(found, self.hours[pair])
 
 

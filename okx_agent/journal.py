@@ -19,7 +19,7 @@ JOURNAL = Path(__file__).parent.parent / "user_data" / "decisions.sqlite"
 EXPERIMENTS = JOURNAL.with_name("experiments.sqlite")
 label: str | None = None  # names the runs of an experiment, so they are told apart from plain backtests
 LIVE = "dry_run"  # a paper-trading run is called "dry_run <Strategy>", one for each strategy
-CLEARED = ("backtest", "trial")  # the kinds of run that `prune` may take away. Experiments and paper trading stay
+CLEARED = ("backtest", "trial", "versus")  # the kinds of run that `prune` may take away. Experiments and paper trading stay
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY,
@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS decisions (
     exit_reason TEXT,            -- the simulated result, filled in when the trade closes
     profit_ratio REAL,
     profit_usdt REAL,
-    closed TEXT                  -- when the simulated trade closed
+    closed TEXT,                 -- when the simulated trade closed
+    trade_id INTEGER,            -- Freqtrade's number of the trade this purchase became, once its order was filled
+    state TEXT                   -- 'unfilled': approved, and no order of it was ever filled. Empty otherwise
 );
 CREATE TABLE IF NOT EXISTS runs (
     run TEXT PRIMARY KEY,
@@ -77,11 +79,13 @@ COLUMNS = ("id", "created", "strategy", "version", "parent", "change", "train", 
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    # Paper trading, the dashboard and a backtest write here together: a writer waits for the other, it does not give up.
+    db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=30)
     db.executescript(SCHEMA)
-    for table, column in (("decisions", "closed"), ("runs", "strategy")):  # added after the first version
+    added = (("decisions", "closed", "TEXT"), ("runs", "strategy", "TEXT"), ("decisions", "trade_id", "INTEGER"), ("decisions", "state", "TEXT"))
+    for table, column, kind in added:  # added after the first version
         if column not in [found[1] for found in db.execute(f"PRAGMA table_info({table})")]:
-            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     return db
 
 
@@ -181,15 +185,63 @@ class Journal:
             ),
         )  # fmt: skip
 
-    def close(
-        self, pair: str, exit_reason: str, ratio: float, usdt: float, closed: datetime
-    ) -> None:
-        """Attach the result to the newest approved decision for this pair."""
-        self.db.execute(
-            "UPDATE decisions SET exit_reason=?, profit_ratio=?, profit_usdt=?, closed=? WHERE id="
-            "(SELECT max(id) FROM decisions WHERE run=? AND pair=? AND approved=1)",
-            (exit_reason, ratio, usdt, closed.isoformat(), self.run, pair),
+    def opened(self, pair: str, candle: datetime, trade_id: int) -> bool:
+        """Ties the approved decision of this candle to the trade its order became. False: no such decision waits."""
+        done = self.db.execute(
+            "UPDATE decisions SET trade_id=?, state=NULL WHERE id="
+            "(SELECT max(id) FROM decisions WHERE run=? AND pair=? AND candle=? AND approved=1 AND trade_id IS NULL)",
+            (trade_id, self.run, pair, candle.isoformat()),
         )
+        return bool(done.rowcount)
+
+    def unfilled(self, pair: str | None = None, candle: datetime | None = None, before: datetime | None = None) -> int:
+        """Marks approved purchases that never became a trade: the one of a candle, or all up to a candle.
+
+        Such a decision stays in the journal as approved, because the gate did approve it. It never
+        receives a result, so no later trade of the same pair can be written onto it.
+        """
+        where, values = "", []
+        for column, sign, value in (("pair", "=", pair), ("candle", "=", candle), ("candle", "<=", before)):
+            if value is not None:
+                where += f" AND {column}{sign}?"
+                values.append(value if isinstance(value, str) else value.isoformat())
+        done = self.db.execute(
+            "UPDATE decisions SET state='unfilled' WHERE run=? AND approved=1 AND trade_id IS NULL AND state IS NULL"
+            f" AND profit_usdt IS NULL{where}",
+            (self.run, *values),
+        )
+        return done.rowcount
+
+    def close(
+        self, pair: str, exit_reason: str, ratio: float, usdt: float, closed: datetime, trade_id: int | None = None
+    ) -> bool:
+        """Attach the result to the decision that became this trade, by the trade's number.
+
+        A trade whose number no decision carries (it was opened before numbers were kept) falls back to
+        the newest approved decision of the pair that still waits for a trade and for a result. One that
+        was marked as never filled is not among them. False: nothing was found, and nothing was written.
+        """
+        result = (exit_reason, ratio, usdt, closed.isoformat())
+        if trade_id is not None:
+            done = self.db.execute(
+                "UPDATE decisions SET exit_reason=?, profit_ratio=?, profit_usdt=?, closed=? WHERE id="
+                "(SELECT max(id) FROM decisions WHERE run=? AND pair=? AND trade_id=? AND profit_usdt IS NULL)",
+                (*result, self.run, pair, trade_id),
+            )
+            if done.rowcount:
+                return True
+            carried = self.db.execute(
+                "SELECT 1 FROM decisions WHERE run=? AND pair=? AND trade_id=? LIMIT 1", (self.run, pair, trade_id)
+            ).fetchone()
+            if carried:
+                return False  # this trade's result is written already: a second close must not land on another decision
+        done = self.db.execute(
+            "UPDATE decisions SET exit_reason=?, profit_ratio=?, profit_usdt=?, closed=?, trade_id=coalesce(?, trade_id)"
+            " WHERE id=(SELECT max(id) FROM decisions WHERE run=? AND pair=? AND approved=1 AND trade_id IS NULL"
+            " AND state IS NULL AND profit_usdt IS NULL)",
+            (*result, trade_id, self.run, pair),
+        )
+        return bool(done.rowcount)
 
 
 def prune(keep: int = 1, really: bool = False, path: Path | None = None) -> dict:

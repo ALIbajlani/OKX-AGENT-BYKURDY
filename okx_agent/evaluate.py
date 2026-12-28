@@ -497,7 +497,15 @@ def main() -> int:
     parser.add_argument(
         "--judge", type=int, metavar="NUMBER", help="open the kept-aside period, once, for an experiment that earned it"
     )
+    from okx_agent import adviser  # here: only this door needs it, and the rest of the file reads no adviser
+
+    parser.add_argument(
+        "--agree-questions", type=adviser.questions, default=0, metavar="N",
+        help="new questions to the adviser the owner agreed to pay for in this run (see okx_agent.adviser --estimate)."
+        " Without it only kept answers are used",
+    )  # fmt: skip
     wanted = parser.parse_args()
+    adviser.budget = wanted.agree_questions
     if wanted.list:
         for found in memory.experiments().values():
             print(report(found), end="\n\n")

@@ -352,3 +352,242 @@ def test_an_import_never_takes_away_an_hour_that_was_stored(tmp_path):
     import_folder(raw, target, held=held)
     assert held == {"BTC/USDT": 1}
     assert LocalOkxCandles(target).candles("BTC/USDT", "1h")["close"].tolist() == [100.5, 200.5, 200.5, 200.5]
+
+
+# ---------- what was added for the first live run ----------
+
+
+def test_a_strategy_that_reads_funding_starts_only_when_it_can_be_had_live_and_the_reason_is_written(logs):
+    def never(*_, **__):
+        raise AssertionError("nothing may be started")
+
+    asked = []
+
+    def cannot(need, pairs):
+        asked.append((need, list(pairs)))
+        return ["OKX cannot be reached"]
+
+    with pytest.raises(paper.Refused, match="FundingTrend reads .* beside the candles, and they cannot be had now: OKX cannot be reached"):
+        paper.start("FundingTrend", check_okx=lambda: True, launch=never, ready=cannot)
+    assert asked[0][0] == "funding" and asked[0][1] == safety.effective_config()["exchange"]["pair_whitelist"]
+    assert incidents()[-1][0] == "paper trading" and "FundingTrend was not started" in incidents()[-1][1]
+    with pytest.raises(paper.Refused, match="BasisTrend reads"):
+        paper.start("BasisTrend", check_okx=lambda: True, launch=never, ready=cannot)
+    # A strategy that reads the candles only asks for no feed at all.
+    assert paper.refusals("AgentSlowTrend", lambda: True, never) == []
+    assert paper.unfed("FundingTrend", lambda need, pairs: []) == []
+
+
+def test_a_strategy_that_asks_the_adviser_starts_only_with_a_yes_for_its_questions(logs, monkeypatch):
+    def never(*_, **__):
+        raise AssertionError("nothing may be started")
+
+    monkeypatch.setattr(paper.adviser, "installed", lambda: False)
+    with pytest.raises(paper.Refused, match="anthropic package is not installed"):
+        paper.start("AdviserTrend", check_okx=never, launch=never, questions=20)
+    monkeypatch.setattr(paper.adviser, "installed", lambda: True)
+    for nothing in (0, -3, "many"):
+        with pytest.raises(paper.Refused, match="every new question costs money"):
+            paper.start("AdviserTrend", check_okx=never, launch=never, questions=nothing)
+    given = []
+
+    def launch(command, **how):
+        given.append(how["env"])
+        return subprocess.Popen([sys.executable, "-c", "pass"], **how)
+
+    monkeypatch.setenv(paper.adviser.BUDGET, "9999")  # what the window holds is nobody's yes for this run
+    paper.start("AdviserTrend", check_okx=lambda: True, launch=launch, questions=10**9)
+    paper.stop()
+    paper.start("AgentSlowTrend", check_okx=lambda: True, launch=launch, questions=50)
+    paper.stop()
+    assert [env[paper.adviser.BUDGET] for env in given] == [str(paper.adviser.MOST), "0"]
+
+
+def test_after_the_computer_restarted_it_stays_stopped_and_says_so_until_it_was_seen(logs, monkeypatch):
+    paper._write({"strategy": "AgentSlowTrend", "pid": 4, "created": 1000.0, "since": "2026-12-01T10:00:00+00:00", "ended": None, "why": None})
+    monkeypatch.setattr(paper.psutil, "boot_time", lambda: 5000.0)
+    found = paper.status()
+    assert not found["running"] and "switched off or restarted" in found["why"] and "stays stopped" in found["why"]
+    waiting = paper.attention()
+    assert waiting["how"] == "restart" and waiting["strategy"] == "AgentSlowTrend" and waiting["ended"] == found["ended"]
+    assert incidents() == [("paper trading", "AgentSlowTrend stopped because the computer was switched off or restarted. It was not started again")]
+    assert paper.attention() == waiting and len(incidents()) == 1  # said once, shown until seen
+    assert paper.seen() == found and paper.attention() is None and not paper.status()["running"]
+
+
+def test_a_run_that_failed_asks_for_attention_and_one_stopped_by_hand_does_not(logs):
+    paper.start("AgentSlowTrend", check_okx=lambda: True, launch=a_program("import time; time.sleep(60)"))
+    assert paper.attention() is None
+    paper.stop()
+    assert paper.attention() is None
+    paper.start("AgentSlowTrend", check_okx=lambda: True, launch=a_program("print('ERROR - gone')"))
+    for _ in range(100):
+        if not paper.status()["running"]:
+            break
+        time.sleep(0.1)
+    assert paper.attention()["how"] == "itself" and paper.attention()["why"] == "it ended by itself: ERROR - gone"
+
+
+def test_the_page_shows_the_attention_and_takes_it_away_when_it_was_seen(page, monkeypatch):
+    paper._write({"strategy": "AgentSlowTrend", "pid": 4, "created": 1000.0, "since": "2026-12-01T10:00:00+00:00", "ended": None, "why": None})
+    monkeypatch.setattr(paper.psutil, "boot_time", lambda: 5000.0)
+    assert page.get("/api/live").json()["paper"]["attention"]["how"] == "restart"
+    assert page.get("/api/state").json()["paper"]["attention"]["strategy"] == "AgentSlowTrend"
+    assert page.post("/api/paper", json={"action": "seen"}).json()["running"] is False
+    assert page.get("/api/live").json()["paper"]["attention"] is None
+
+
+def test_the_update_key_fetches_in_a_program_of_its_own_and_the_state_shows_its_report(page, monkeypatch, logs):
+    started = []
+
+    def launch(command, **how):
+        started.append(command)
+        return Measured(["STAGE BTC-USDT fetch\n", "STAGE all import\n", "STAGE all check\n", "DONE BTC-USDT: 2 months, 27 days\n"])
+
+    monkeypatch.setattr(dashboard, "launch", launch)
+    first = page.post("/api/update", json={}).json()
+    assert first["kind"] == "update" and first["strategies"] == []
+    job = ended(page)
+    assert job["ok"] and job["stage"] == "check" and job["done"][0]["text"] == "2 months, 27 days"
+    assert started == [[sys.executable, "-m", "okx_agent.refresh"]]
+    assert page.get("/api/state").json()["update"] is None
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "update.json").write_text('{"ok": false, "why": "static.okx.com did not answer", "stale": ["AgentSlowTrend"]}', encoding="utf-8")
+    assert page.get("/api/state").json()["update"]["why"] == "static.okx.com did not answer"
+    monkeypatch.setattr(dashboard, "launch", lambda command, **how: Measured(["FAILED all: static.okx.com did not answer\n"], 1))
+    page.post("/api/update", json={})
+    job = ended(page)
+    assert job["ok"] is False and job["done"][0] == {"strategy": "all", "ok": False, "text": "static.okx.com did not answer"}
+
+
+def test_the_comparison_key_names_one_known_strategy_and_the_page_reads_what_differs_first(page, monkeypatch, logs):
+    started = []
+
+    def launch(command, **how):
+        started.append(command)
+        return Measured(["STAGE journal\n", "DONE AgentSlowTrend: 3 hours, 1 differences\n"])
+
+    monkeypatch.setattr(dashboard, "launch", launch)
+    assert page.post("/api/versus", json={"strategy": "--all"}).status_code == 404 and not started
+    assert page.post("/api/versus", json={"strategy": "AgentSlowTrend"}).json()["kind"] == "versus"
+    assert ended(page)["ok"] and started[0][1:] == ["-m", "okx_agent.versus", "--strategy", "AgentSlowTrend"]
+    assert page.get("/api/versus", params={"strategy": "AgentSlowTrend"}).status_code == 404
+    assert page.get("/api/versus", params={"strategy": "../paper"}).status_code == 404
+    logs.mkdir(parents=True, exist_ok=True)
+    rows = [{"pair": "BTC/USDT", "candle": f"2026-12-0{day}T00:00:00+00:00", "differs": ["price"] if day == 3 else []} for day in (1, 2, 3)]
+    report = {"strategy": "AgentSlowTrend", "hours": 3, "counts": {"rows": 3, "same": 2, "price": 1}, "rows": rows}
+    (logs / "versus-AgentSlowTrend.json").write_text(__import__("json").dumps(report), encoding="utf-8")
+    brief = page.get("/api/state").json()["versus"]
+    assert brief == {"AgentSlowTrend": {"strategy": "AgentSlowTrend", "hours": 3, "counts": report["counts"]}}
+    whole = page.get("/api/versus", params={"strategy": "AgentSlowTrend"}).json()
+    assert [row["differs"] for row in whole["rows"]] == [["price"], [], []] and whole["all_rows"] == 3
+
+
+def test_measuring_with_the_adviser_takes_the_owners_yes_once_and_pays_for_no_more_than_one_run_may(page, monkeypatch, logs):
+    started = []
+
+    def launch(command, **how):
+        started.append(command)
+        return Measured(["DONE AdviserTrend: 0 trades, +0.00 USDT in 1 s\n"])
+
+    monkeypatch.setattr(dashboard, "launch", launch)
+    assert page.post("/api/estimate", json={"strategy": "AgentSlowTrend"}).status_code == 422 and not started
+    assert page.post("/api/estimate", json={"strategy": "AdviserTrend"}).json()["kind"] == "estimate"
+    assert ended(page)["ok"] and started[0][1:] == ["-m", "okx_agent.adviser", "--estimate", "AdviserTrend"]
+    said = {}
+
+    def agreed(strategy, token):
+        said[strategy] = token
+        return {"new": 3749} if token == "yes" else None
+
+    monkeypatch.setattr(dashboard.adviser, "agreed", agreed)
+    assert page.post("/api/test", json={"strategy": "AdviserTrend", "token": "old"}).status_code == 409
+    assert page.post("/api/test", json={"strategy": "*", "token": "yes"}).status_code == 409 and len(started) == 1
+    job = page.post("/api/test", json={"strategy": "AdviserTrend", "token": "yes"}).json()
+    assert job["questions"] == dashboard.adviser.MOST and said == {"AdviserTrend": "yes"}
+    ended(page)
+    assert started[1][3:] == ["--strategy", "AdviserTrend", "--agree-questions", str(dashboard.adviser.MOST)]
+    # Without a yes nothing is agreed to: the measurement uses kept answers only.
+    page.post("/api/test", json={"strategy": "AdviserTrend"})
+    ended(page)
+    assert started[2][3:] == ["--strategy", "AdviserTrend"]
+    about = page.get("/api/state").json()["adviser"]
+    assert about["most"] == dashboard.adviser.MOST and about["estimates"] == {} and set(about["prices"]) == {"AdviserTrend"}
+    assert about["prices"]["AdviserTrend"]["one"]["likely"] > 0 and isinstance(about["installed"], bool)
+
+
+def test_a_yes_is_not_spent_while_another_measurement_runs(page, monkeypatch):
+    class Slow(Measured):
+        def wait(self):
+            time.sleep(0.3)
+            return self.code
+
+    monkeypatch.setattr(dashboard, "launch", lambda command, **how: Slow(["DONE AgentSlowTrend: 1 trades, +0.00 USDT in 1 s\n"]))
+
+    def never(*_):
+        raise AssertionError("the yes was taken while it could not be used")
+
+    monkeypatch.setattr(dashboard.adviser, "agreed", never)
+    page.post("/api/test", json={"strategy": "AgentSlowTrend"})
+    assert page.post("/api/test", json={"strategy": "AdviserTrend", "token": "yes"}).status_code == 409
+    ended(page)
+
+
+def test_a_measurement_that_did_not_hear_every_answer_is_no_whole_result(monkeypatch):
+    names = [compare.BASELINE, "AdviserTrend"]
+    monkeypatch.setattr(compare, "names", lambda: names)
+    monkeypatch.setattr(compare, "current", lambda name: "v")
+    weeks = [1.0, -0.5, 2.0, 0.5] * 6
+    part = trial([week * 2 for week in weeks]) | {"adviser": {"kept": 5, "new": 600, "unheard": 3149}}
+    compare._save({compare.BASELINE: trial(weeks), "AdviserTrend": part})
+    row = [row for row in compare.table()["rows"] if row["strategy"] == "AdviserTrend"][0]
+    assert row["partial"] and row["against"] == {"verdict": "adviser_partly_asked"} and "unasked" not in row
+    assert "not a whole result" in compare.report(compare.table())
+    whole = part | {"adviser": {"kept": 3754, "new": 0, "unheard": 0}}
+    compare._save({compare.BASELINE: trial(weeks), "AdviserTrend": whole})
+    row = [row for row in compare.table()["rows"] if row["strategy"] == "AdviserTrend"][0]
+    assert "partial" not in row and "low" in row["against"]
+
+
+def test_two_presses_on_start_begin_one_program(logs):
+    """The question to OKX takes seconds: a second press in that time once started a second program."""
+    import threading
+
+    gate, begun, refused = threading.Event(), [], []
+
+    def slow_okx():
+        gate.wait(5)
+        return True
+
+    def press():
+        try:
+            paper.start("AgentSlowTrend", check_okx=slow_okx, launch=lambda command, **how: begun.append(1) or a_program("import time; time.sleep(30)")(command, **how))
+        except paper.Refused as error:
+            refused.append(str(error))
+
+    first = threading.Thread(target=press)
+    first.start()
+    for _ in range(50):
+        if (logs / paper.LOCK).exists():
+            break
+        time.sleep(0.05)
+    press()  # the second press, while the first still waits for OKX
+    gate.set()
+    first.join(20)
+    try:
+        assert begun == [1] and len(refused) == 1 and "being started right now" in refused[0]
+        assert not (logs / paper.LOCK).exists()
+    finally:
+        paper.stop()
+
+
+def test_stop_pressed_first_after_a_restart_does_not_hide_the_restart(logs, monkeypatch):
+    paper._write({"strategy": "AgentSlowTrend", "pid": 4, "created": 1000.0, "since": "2026-12-01T00:00:00+00:00", "ended": None})
+    monkeypatch.setattr(paper.psutil, "boot_time", lambda: 5000.0)
+    stopped = paper.stop()
+    assert "switched off or restarted" in stopped["why"] and paper.attention()["how"] == "restart"
+
+
+def test_a_state_file_with_a_number_no_program_can_have_does_not_break_the_page(logs):
+    paper.STATE.write_text('{"strategy": "AgentSlowTrend", "pid": 1e999, "created": 1.0, "ended": null}')
+    assert paper.status()["running"] is False

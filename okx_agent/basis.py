@@ -6,6 +6,7 @@ market than the candles the analysts read. It is not independent of funding: fun
 this same gap, averaged over eight hours and held within limits, so the basis says much the same, every hour.
 An hour's basis is known when that hour's candle closes, as the closing price is.
 Nothing here uses the network: both prices are OKX candle files that `import_okx` has already read.
+Only in paper trading `load` adds the hours that `live_feed` asked from OKX, in memory.
 """
 
 import sys
@@ -15,7 +16,7 @@ import pandas as pd
 from freqtrade.data.history import get_datahandler
 from freqtrade.enums import CandleType
 
-from okx_agent import safety
+from okx_agent import live_feed, safety
 from okx_agent.funding import fingerprint, swap
 from okx_agent.import_okx import RAW
 from okx_agent.market_data import OKX_DATA
@@ -30,11 +31,18 @@ def _closes(pair: str, folder: Path, market: CandleType) -> pd.Series:
     return candles.set_index("date")["close"] if len(candles) else pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
 
 
-def load(pair: str, folder: Path | None = None) -> pd.Series:
-    """The basis of every hour that both the coin and its swap have, by the hour's opening time. Empty when one is missing."""
+def stored(pair: str, folder: Path | None = None) -> pd.Series:
+    """The basis of every hour that the files have of both the coin and its swap, by the hour's opening time. Empty when one is missing."""
     coin, perpetual = (_closes(pair, folder or OKX_DATA, market) for market in (CandleType.SPOT, CandleType.FUTURES))
     # Only hours that both have: a missing hour stays missing, it is never filled from its neighbours.
     return (perpetual / coin - 1).dropna().rename("basis")
+
+
+def load(pair: str, folder: Path | None = None) -> pd.Series:
+    """The basis of every known hour. In paper trading, also of the closed hours OKX gave after the files end."""
+    found = stored(pair, folder)
+    # Only a live run sees live hours: a backtest and its fingerprint rest on the files alone.
+    return live_feed.joined(found, live_feed.basis(pair)) if live_feed.live else found
 
 
 def lacking(pair: str, folder: Path | None = None, since: pd.Timestamp | None = None) -> pd.Series:

@@ -21,6 +21,9 @@ try {
     if ($LASTEXITCODE) { exit 1 }
     try { Invoke-RestMethod 'https://www.okx.com/api/v5/public/time' -TimeoutSec 15 | Out-Null }
     catch { Write-Host "STOPPED: OKX is not reachable from this network: $($_.Exception.Message)"; exit 2 }
+    # A strategy that reads funding or swap prices beside the candles starts only when they can be had live.
+    & $python -m okx_agent.paper feeds $Strategy
+    if ($LASTEXITCODE) { exit 2 }
     # --dry-run is a second lock: it overrides whatever the configuration says.
     New-Item -ItemType Directory -Force user_data\logs | Out-Null
     & $python -m freqtrade trade --dry-run $options --userdir user_data `

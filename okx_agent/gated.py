@@ -18,7 +18,7 @@ from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy
 from pandas import DataFrame, Series
 
-from okx_agent import journal, regime, safety
+from okx_agent import journal, live_feed, regime, safety
 from okx_agent.analyst import WINDOW
 from okx_agent.risk import ClosedTrade, Verdict, load_limits, review, room, silent, stop, stopped
 
@@ -26,6 +26,12 @@ from okx_agent.risk import ClosedTrade, Verdict, load_limits, review, room, sile
 logger = logging.getLogger(__name__)
 STRATEGIES = safety.DEFAULT_CONFIG.parent / "strategies"
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")  # a strategy is named like its file: no dot, no path
+# What a strategy may read beside the candles. Each is a module of this package, and each can be missing where
+# paper trading runs: `needs` says which ones a strategy reads, so that it is not started without them.
+FEEDS = ("funding", "basis", "adviser")
+# An order of a purchase is given up after minutes. A purchase approved for a candle that has no trade three
+# hours later never became one.
+UNFILLED_AFTER = timedelta(hours=3)
 LOADING = threading.Lock()  # the dashboard asks from several threads, and loading changes what Python remembers
 # What Python itself writes into every class. Anything else a strategy defines beside its analysts is a
 # change to the gate, also a method with two underscores: an __init__ of its own could loosen the limits.
@@ -78,19 +84,57 @@ class GatedStrategy(IStrategy):
         self.hour, self.held, self.asked = None, set(), set()
         mode = self.dp.runmode if self.dp else RunMode.OTHER
         self.live, self.started = mode == RunMode.DRY_RUN, datetime.now(UTC)
+        # Only a live run may hear what OKX says now about funding and swap prices. A backtest reads the files alone.
+        live_feed.live = self.live
         # Every strategy has a paper-trading run of its own, so two of them never share decisions.
         name = type(self).__name__
         run = f"{journal.LIVE} {name}" if self.live else f"{journal.label or mode.value} {self.started:%F %T.%f}"
         self.journals = {analyst.name: journal.Journal(run, analyst.name, strategy=name) for analyst in self.team}
         self.journal = self.journals[self.team[0].name]
+        # Purchases the gate approved whose order has not been filled yet: (pair, candle) -> the analyst.
+        self.pending: dict[tuple, str] = {}
+        # Candles that had not arrived when the engine asked about them, and the hour the journal was last swept in.
+        self.late: set[tuple] = set()
+        self.swept = None
         if self.live:
             self.journal.period(self.started)
+            self._resume()
+
+    def _resume(self) -> None:
+        """After a restart: trades still open are tied to their decisions, and what never became a trade is marked."""
+        try:
+            for trade in Trade.get_trades_proxy(is_open=True):
+                if not trade.nr_of_successful_entries:
+                    continue  # its order is not filled yet: order_filled ties it, or it is given up and removed
+                candle = trade.open_date_utc.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+                self.journals.get(trade.enter_tag, self.journal).opened(trade.pair, candle, trade.id)
+            hour = self.started.replace(minute=0, second=0, microsecond=0)
+            self.journal.unfilled(before=hour - UNFILLED_AFTER)
+        except Exception:
+            logger.exception("The decisions of the run before could not be tied to its trades")
+
+    def _unfilled(self, current_time: datetime) -> None:
+        """Marks the approved purchases whose order was given up: none of them ever receives a result."""
+        hour = current_time.replace(minute=0, second=0, microsecond=0)
+        for (pair, candle), analyst in list(self.pending.items()):
+            if candle <= hour - UNFILLED_AFTER:
+                del self.pending[pair, candle]
+                self.journals.get(analyst, self.journal).unfilled(pair, candle)
+        # By the journal too, not only by what this instance remembers: a purchase approved shortly before a
+        # restart is in no memory. Live only: a backtest never restarts, and this would cost it a question an hour.
+        if self.live and hour != self.swept:
+            self.swept = hour
+            self.journal.unfilled(before=hour - UNFILLED_AFTER)
 
     def bot_loop_start(self, current_time: datetime, **kwargs) -> None:
         try:
             self._left_out(current_time)
         except Exception:
             logger.exception("Purchases that were never put to the gate could not be recorded")
+        try:
+            self._unfilled(current_time)
+        except Exception:
+            logger.exception("Purchases whose order was never filled could not be marked")
         # Live only: a market that has gone quiet switches buying off until a person resumes it.
         if not self.live or stopped():
             return
@@ -213,6 +257,8 @@ class GatedStrategy(IStrategy):
         """Never less than the smallest stake: a trade with no room is then refused, and recorded, by the gate."""
         try:
             allowed = room(self.limits, *self._facts(pair, candle, holding))
+        except KeyError:
+            allowed = 0.0  # the candle has not arrived: the gate refuses the purchase and says so, once
         except Exception:
             logger.exception("No size could be worked out for %s", pair)
             allowed = 0.0
@@ -243,10 +289,20 @@ class GatedStrategy(IStrategy):
         # Freqtrade treats an exception here as "yes", so every failure must become "no".
         try:
             hour = current_time.replace(minute=0, second=0, microsecond=0)
-            self.asked.add((pair, hour - timedelta(hours=1)))
-            proposal = self.proposals[entry_tag][pair, hour - timedelta(hours=1)]
+            candle = hour - timedelta(hours=1)
+            self.asked.add((pair, candle))
+            proposal = self.proposals[entry_tag].get((pair, candle))
+            if proposal is None:
+                # The newest candle has not arrived, and the engine still reads the signal of the one before it.
+                # Nothing is bought on an old candle. It is said once, not at every question of the hour.
+                if (pair, candle) not in self.late:
+                    self.late.add((pair, candle))
+                    journal.incident("market data", f"{pair}: the candle of {candle:%F %H:%M} has not arrived, so nothing is bought on the one before it")
+                return False
             verdict = self._verdict(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
             self.journals[entry_tag].record(proposal, verdict)
+            if side == "long" and verdict.approved:
+                self.pending[pair, proposal.candle] = entry_tag
             return side == "long" and verdict.approved
         except Exception as error:
             logger.exception("Risk gate failed for %s, entry refused", pair)
@@ -257,13 +313,19 @@ class GatedStrategy(IStrategy):
             return False
 
     def order_filled(self, pair, trade, order, current_time, **kwargs) -> None:
+        own, number = self.journals.get(trade.enter_tag, self.journal), getattr(trade, "id", None)
         if order.ft_order_side != trade.exit_side:
+            # The purchase became a trade: its decision carries the trade's number from here on, and the
+            # result is written by that number, never onto whatever was approved last for the pair.
+            candle = trade.open_date_utc.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+            self.pending.pop((pair, candle), None)
+            if number is not None:
+                own.opened(pair, candle, number)
             return
         result = trade.calculate_profit(order.safe_price)
         reason = trade.exit_reason or order.ft_order_side
-        self.journals.get(trade.enter_tag, self.journal).close(
-            pair, reason, result.profit_ratio, result.profit_abs, current_time
-        )
+        if not own.close(pair, reason, result.profit_ratio, result.profit_abs, current_time, number):
+            journal.incident("journal", f"{pair}: the result of trade {number} found no decision to be written to")
 
 
 def ungated(name: str) -> list[str]:
@@ -286,6 +348,7 @@ def ungated(name: str) -> list[str]:
         sys.path.insert(0, str(STRATEGIES))
         try:
             loaded = importlib.import_module(name)
+            _needs[name] = _reads(loaded, folder, set())
         except ImportError as error:
             return [f"{name} cannot be loaded: {error}"]
         finally:
@@ -300,6 +363,31 @@ def ungated(name: str) -> list[str]:
         changed = sorted(key for key in vars(part) if key not in PYTHONS_OWN | {"analysts"} and not key.startswith("_abc_"))
         reasons += [f"{part.__name__} changes {key}, which only GatedStrategy may define" for key in changed]
     return reasons + ([] if found.analysts else [f"{name} names no analyst"])
+
+
+_needs: dict[str, set[str]] = {}
+
+
+def _reads(module, folder: str, seen: set) -> set[str]:
+    """The feeds a strategy file names, itself or through another strategy file it builds on."""
+    seen.add(module.__name__)
+    found = set()
+    for value in vars(module).values():
+        origin = getattr(value, "__name__", "") if isinstance(value, type(sys)) else getattr(value, "__module__", "")
+        if isinstance(value, type(sys)) and origin in {f"okx_agent.{feed}" for feed in FEEDS}:
+            found.add(origin.split(".")[1])
+        other = sys.modules.get(origin) if isinstance(origin, str) else None
+        file = getattr(other, "__file__", None)
+        if other and origin not in seen and file and os.path.normcase(os.path.dirname(os.path.abspath(file))) == folder:
+            found |= _reads(other, folder, seen)
+    return found
+
+
+def needs(name: str) -> set[str]:
+    """Which of FEEDS a strategy reads beside the candles, as its file stands now. Empty for one that cannot be loaded."""
+    _needs.pop(name, None)
+    ungated(name)
+    return set(_needs.get(name, ()))
 
 
 def main() -> int:

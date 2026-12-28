@@ -81,3 +81,23 @@ def test_paper_trading_starts_only_after_the_gate_check():
     safe, checked, trade = (script.index(text) for text in ("okx_agent.safety", "okx_agent.gated $Strategy", "freqtrade trade"))
     assert safe < checked < trade
     assert "if ($LASTEXITCODE) { exit 1 }" in script[checked:trade]
+
+
+def test_a_second_close_of_a_trade_never_lands_on_another_decision(tmp_path):
+    """A close that arrived twice once wrote its result onto the next purchase of the pair, which still waited."""
+    from datetime import UTC, datetime, timedelta
+
+    from okx_agent import journal
+    from okx_agent.analyst import Proposal
+    from okx_agent.risk import Verdict
+
+    book = journal.Journal("dry_run X", "rules-v1", path=tmp_path / "j.sqlite", strategy="X")
+    first = datetime(2026, 1, 1, tzinfo=UTC)
+    book.record(Proposal("BTC/USDT", first, "buy", 0.8, "a"), Verdict(True, ()))
+    assert book.opened("BTC/USDT", first, 5) and book.close("BTC/USDT", "roi", 0.1, 10.0, first + timedelta(hours=3), 5)
+    later = first + timedelta(hours=9)
+    book.record(Proposal("BTC/USDT", later, "buy", 0.8, "a"), Verdict(True, ()))
+    assert book.close("BTC/USDT", "roi", 0.1, 10.0, first + timedelta(hours=3), 5) is False
+    assert book.db.execute("SELECT trade_id, profit_usdt FROM decisions ORDER BY id").fetchall() == [(5, 10.0), (None, None)]
+    assert book.opened("BTC/USDT", later, 6)
+    book.db.close()
