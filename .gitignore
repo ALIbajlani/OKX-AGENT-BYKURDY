@@ -14,6 +14,8 @@
 # user_data/journal_digest.json travels instead (scripts/journal-out.ps1 takes it out of Git, after a backup).
 user_data/decisions.sqlite
 user_data/backups/decisions*
+# The trades of each paper-trading run (paper-<Strategy>.sqlite): a state of this computer, never to be merged.
+user_data/paper*.sqlite
 user_data/*.part
 user_data/data/okx_raw/*-trades-*.csv
 user_data/logs/*

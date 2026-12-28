@@ -468,3 +468,34 @@ def test_the_refresher_never_raises_out_of_its_thread_and_ends_when_told(okx, mo
     monkeypatch.setattr(live_feed, "EVERY", 600)
     live_feed.stop()
     assert not thread.is_alive() and live_feed._thread is None
+
+
+def test_the_question_about_the_hour_before_does_not_use_up_the_pause_of_the_hour_decided(okx, monkeypatch):
+    live_feed.basis("BTC/USDT")
+    # An hour passes with no refresh in between. The gate walks its candles oldest first: it asks about the
+    # hour before the decided one, which is known already, and a moment later about the hour to decide.
+    later, new = NOW + HOUR, CANDLE + HOUR
+    now_okx, calls = Okx(now=later), []
+
+    def answered(url, timeout):
+        calls.append(url)
+        return now_okx(url, timeout)
+
+    monkeypatch.setattr(live_feed, "read", answered)
+    monkeypatch.setattr(live_feed, "clock", lambda: later.to_pydatetime())
+    live_feed.caught_up("basis", "BTC/USDT", CANDLE.to_pydatetime())
+    assert calls == []  # nothing of that hour is missing, so nothing is asked
+    # The pause was once kept for the pair alone: the first question used it up, the decided hour was never
+    # fetched, and BasisTrend answered "not known" for every purchase that followed another one.
+    live_feed.caught_up("basis", "BTC/USDT", new.to_pydatetime())
+    assert len(calls) == 2 and live_feed.basis("BTC/USDT").index[-1] == new
+    assert BasisTrend.decide(Proposal("BTC/USDT", new.to_pydatetime(), "buy", 1.0, "up", {}), basis.load("BTC/USDT")).confidence == 1.0
+    # The same hour of the same pair is still not asked twice within the pause, while OKX is down.
+    now_okx.down = True
+    for _ in range(3):
+        live_feed.caught_up("basis", "BTC/USDT", (new + HOUR).to_pydatetime())
+    assert len(calls) == 3
+    # Hours too old to be fetched for are forgotten, so what is remembered never grows with the hours.
+    monkeypatch.setattr(live_feed, "clock", lambda: (later + 9 * HOUR).to_pydatetime())
+    live_feed.caught_up("basis", "BTC/USDT", (new + 9 * HOUR).to_pydatetime())
+    assert [candle for _, _, candle in live_feed._chased] == [ms(new + 9 * HOUR)]

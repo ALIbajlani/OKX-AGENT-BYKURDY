@@ -72,7 +72,7 @@ _net = threading.Lock()  # one series is fetched at a time
 _rows: dict[tuple[str, str], dict[int, float]] = {}  # (kind, pair) -> time in ms -> rate or closing price
 _whole: set[tuple[str, str]] = set()  # series whose first fetch reached 30 days back
 _asked: dict[str, set[str]] = {need: set() for need in KINDS}
-_chased: dict[tuple[str, str], int] = {}  # (need, pair) -> when it was last fetched for a decision
+_chased: dict[tuple[str, str, int], int] = {}  # (need, pair, candle) -> when it was last fetched for that decision
 _told: set[str] = set()  # causes already written down as an incident
 _thread: threading.Thread | None = None
 _halt = threading.Event()
@@ -358,15 +358,20 @@ def caught_up(need: str, pair: str, candle) -> int:
 
     The refresher asks every ten minutes, and a decision falls seconds after its hour closed. Without this
     the basis of the decided hour would never be there in time. It never raises, and it does not ask again
-    for the same pair within twenty seconds.
+    for the same candle of the same pair within twenty seconds. The pause is kept by candle: the gate asks
+    about the candle before the decided one a moment earlier, and that question must not use up the pause
+    of the decided one.
     """
     try:
         _ensure(need, pair)
         at, now = _ms(candle), _ms(clock())
         with _lock:
-            due = now - at <= CHASED and now - _chased.get((need, pair), -SOON) >= SOON
+            due = now - at <= CHASED and now - _chased.get((need, pair, at), -SOON) >= SOON
             if due:
-                _chased[need, pair] = now
+                # Candles too old to be fetched for are forgotten, so this never grows with the hours.
+                for old in [key for key in _chased if now - key[2] > CHASED]:
+                    del _chased[old]
+                _chased[need, pair, at] = now
         if due and _lacks(need, pair, at):
             # Only an hour's close can be seconds late; a settlement that is missing is missing.
             for attempt in range(TRIES if need == "basis" else 1):

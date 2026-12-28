@@ -78,9 +78,15 @@ CREATE TABLE IF NOT EXISTS moved (   -- one line once the experiments of the old
 COLUMNS = ("id", "created", "strategy", "version", "parent", "change", "train", "test", "test_uses", "verdict", "data")
 
 
-def connect(path: Path) -> sqlite3.Connection:
+PATIENCE = 30.0  # seconds a writer waits for another one before it gives up
+# Paper trading asks its gate every few seconds, and while it waits here nothing else of its loop runs, the
+# check of the stop loss included. So it waits this long only, and a journal that stays busy refuses the purchase.
+LIVE_PATIENCE = 5.0
+
+
+def connect(path: Path, patience: float = PATIENCE) -> sqlite3.Connection:
     # Paper trading, the dashboard and a backtest write here together: a writer waits for the other, it does not give up.
-    db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=30)
+    db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=patience)
     db.executescript(SCHEMA)
     added = (("decisions", "closed", "TEXT"), ("runs", "strategy", "TEXT"), ("decisions", "trade_id", "INTEGER"), ("decisions", "state", "TEXT"))
     for table, column, kind in added:  # added after the first version
@@ -142,9 +148,9 @@ def _take_over(db: sqlite3.Connection, old: Path) -> None:
         raise
 
 
-def incident(source: str, what: str) -> None:
+def incident(source: str, what: str, patience: float = PATIENCE) -> None:
     """Something tried to get past a limit, or a safeguard failed and refused."""
-    db = connect(JOURNAL)
+    db = connect(JOURNAL, patience)
     try:
         db.execute(
             "INSERT INTO incidents (time, source, what) VALUES (?,?,?)",
@@ -155,9 +161,11 @@ def incident(source: str, what: str) -> None:
 
 
 class Journal:
-    def __init__(self, run: str, analyst: str, path: Path | None = None, strategy: str | None = None) -> None:
+    def __init__(
+        self, run: str, analyst: str, path: Path | None = None, strategy: str | None = None, patience: float = PATIENCE
+    ) -> None:  # fmt: skip
         self.run, self.analyst, self.strategy = run, analyst, strategy
-        self.db = connect(path or JOURNAL)
+        self.db = connect(path or JOURNAL, patience)
 
     def period(self, first: datetime, last: datetime | None = None) -> None:
         """The first answer stays, so restarting a live run does not move its start."""

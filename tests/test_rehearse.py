@@ -236,3 +236,26 @@ def test_a_late_candle_is_said_once_as_market_data_and_fails_no_check(tmp_path):
     late = [one for one in found["incidents"] if one["source"] == "market data"]
     assert late and len({one["what"] for one in late}) == len(late)
     assert [one["name"] for one in found["checks"] if not one["ok"] and one["name"] == "no safeguard had to report a failure"] == []
+
+
+@pytest.mark.parametrize("name", ["FundingTrend", "BasisTrend"])
+def test_a_strategy_that_reads_a_live_feed_is_rehearsed_without_the_network(tmp_path, monkeypatch, name):
+    from okx_agent import live_feed
+
+    asked = []
+
+    def counted(*_, **__):
+        asked.append(1)
+        raise AssertionError("the rehearsal tried to reach OKX")
+
+    # As it is where a rehearsal really runs: the feed can be opened, and a question would go out.
+    monkeypatch.setattr(live_feed, "read", counted)
+    started = []
+    monkeypatch.setattr(live_feed, "_start", lambda: started.append(1))
+    found = rehearse.run(name, hours=30, data=stored(tmp_path, 30))
+    # The gate opened the feed as it does for paper trading, and the rehearsal closed it again: nothing was
+    # asked, no refresher was started, and no incident says that the live feed failed.
+    assert asked == [] and started == [] and live_feed.live is False
+    assert not [one for one in found["incidents"] if one["source"] == "live feed"] and wrong(found) == []
+    # What stood where the feed reaches OKX is back in its place.
+    assert live_feed.read is counted

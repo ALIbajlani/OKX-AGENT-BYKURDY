@@ -2,7 +2,9 @@
 
 Pretend money only: `--dry-run` is always passed, after the safety check and the gate check. Every
 strategy trades into a database, a log and a run in the journal of its own. One strategy trades at a
-time. Every refusal and every run that ended by itself is written down as an incident, with its reason.
+time, whoever started it: a run begun in a window with scripts/start.ps1 counts too, because each run keeps
+the limits for itself alone and two of them would hold twice what the limits allow. Every refusal and every
+run that ended by itself is written down as an incident, with its reason.
 """
 
 import json
@@ -65,6 +67,36 @@ def reachable() -> bool:
             return json.load(answer).get("code") == "0"
     except (OSError, ValueError):
         return False
+
+
+def _same(path: str) -> str:
+    """One spelling for one file, whatever the case of its letters and whichever link led to it."""
+    return os.path.normcase(os.path.realpath(path))
+
+
+def others() -> list[int]:
+    """Process numbers of every paper-trading run of this project that is alive, whoever started it.
+
+    `status` knows only the run this module started. A run begun in a window with scripts/start.ps1 is found
+    here: the Python of this project's own environment that runs `-m freqtrade trade`, or its `freqtrade`
+    program asked to `trade`. On Windows that Python is a small launcher which stays alive beside the program
+    it starts, and it is the one that is found, as scripts/stop.ps1 finds it.
+    """
+    own, found = _same(sys.executable), []
+    for process in psutil.process_iter(["pid", "exe", "cmdline"]):
+        try:
+            exe, words = process.info["exe"], process.info["cmdline"] or []
+            named = [_same(path) for path in (exe, words[0] if words else None) if path]
+            by_python = own in named and any(words[at : at + 3] == ["-m", "freqtrade", "trade"] for at in range(len(words)))
+            by_program = any(
+                os.path.dirname(path) == os.path.dirname(own) and os.path.basename(path).split(".")[0] == "freqtrade"
+                for path in named
+            ) and words[1:2] == ["trade"]
+            if by_python or by_program:
+                found.append(process.info["pid"])
+        except (psutil.Error, OSError, TypeError, ValueError):
+            continue  # it ended in this very moment, or it is not ours to read
+    return sorted(found)
 
 
 def _read() -> dict:
@@ -234,14 +266,17 @@ def unpaid(strategy: str, questions: int) -> list[str]:
     return []
 
 
-def refusals(strategy: str, check_okx=reachable, ready=None, questions: int = 0) -> list[str]:
+def refusals(strategy: str, check_okx=None, ready=None, questions: int = 0) -> list[str]:
     """Every reason not to start, in the order of scripts/start.ps1. Empty when it may start."""
+    # Looked up at each call, never fixed when the function is defined: a default that held the function itself
+    # went on asking OKX after a test had put a stand-in in its place.
+    check_okx = check_okx or reachable
     if not NAME.fullmatch(strategy or "") or not (gated.STRATEGIES / f"{strategy}.py").is_file():
         return [f"there is no strategy called {strategy!r}"]
     try:
         found = safety.violations(safety.effective_config())
     except Exception as error:
-        found = [f"the configuration could not be read: {error}"]
+        found = [f"the configuration could not be read: {safety.readable(error)}"]  # never a piece of the file itself
     if found:
         return found
     found = gated.ungated(strategy)
@@ -255,16 +290,24 @@ def refusals(strategy: str, check_okx=reachable, ready=None, questions: int = 0)
     return unfed(strategy, ready)
 
 
-def start(strategy: str, check_okx=reachable, launch=subprocess.Popen, ready=None, questions: int = 0) -> dict:
+def start(strategy: str, check_okx=None, launch=None, ready=None, questions: int = 0, running=None) -> dict:
     """Starts one strategy. `questions` is how many new questions to the adviser the owner agreed to pay for in this run."""
     with _alone():
-        return _start(strategy, check_okx, launch, ready, questions)
+        return _start(strategy, check_okx or reachable, launch or subprocess.Popen, ready, questions, running or others)
 
 
-def _start(strategy: str, check_okx, launch, ready, questions: int) -> dict:
+def _start(strategy: str, check_okx, launch, ready, questions: int, others) -> dict:
     running = status()
     if running["running"]:
         raise Refused(f"{running['strategy']} is already paper trading on this computer. Stop it first")
+    elsewhere = others()
+    if elsewhere:
+        # Started in a window, or by a run whose state file was lost. Its limits are its own, so a second run
+        # beside it would hold twice the trades and twice the money the limits allow.
+        raise Refused(
+            f"paper trading already runs on this computer (process {', '.join(map(str, elsewhere))}), started outside"
+            " this page. Stop it first: Ctrl+C in its window, or scripts\\stop.ps1"
+        )
     found = refusals(strategy, check_okx, ready, questions)
     if found:
         _note(f"{strategy} was not started: {'; '.join(found)}")
@@ -275,6 +318,10 @@ def _start(strategy: str, check_okx, launch, ready, questions: int) -> dict:
     agreed = min(adviser.questions(questions), adviser.MOST) if "adviser" in gated.needs(strategy) else 0
     around = {name: value for name, value in os.environ.items() if name != adviser.BUDGET} | {adviser.BUDGET: str(agreed)}
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    # The questions above took seconds, long enough for a window to have started a run of its own.
+    elsewhere = others()
+    if elsewhere:
+        raise Refused(f"paper trading was started outside this page meanwhile (process {', '.join(map(str, elsewhere))}). Stop it first")
     try:
         with said(strategy).open("wb") as output:
             process = launch(
@@ -285,14 +332,46 @@ def _start(strategy: str, check_okx, launch, ready, questions: int) -> dict:
     except (OSError, psutil.Error) as error:
         _note(f"{strategy} could not be started: {error}")
         raise Refused(f"the program could not be started: {error}") from None
-    _write(
-        {
-            "strategy": strategy, "pid": process.pid, "created": created,
-            "since": datetime.now(UTC).isoformat(timespec="seconds"), "ended": None, "why": None,
-            "questions": agreed,
-        }
-    )  # fmt: skip
+    try:
+        _write(
+            {
+                "strategy": strategy, "pid": process.pid, "created": created,
+                "since": datetime.now(UTC).isoformat(timespec="seconds"), "ended": None, "why": None,
+                "questions": agreed,
+            }
+        )  # fmt: skip
+    except OSError as error:
+        # A run that is written down nowhere would trade on while this page says "not running" and offers to
+        # start another. So it is ended again, and the start is refused.
+        _end(process)
+        _note(f"{strategy} was started and ended again at once: its state could not be written ({error})")
+        raise Refused(f"the run could not be written down, so it was ended again: {error}") from None
     return status()
+
+
+def _end(process) -> None:
+    """Ends a program this module started, with everything it started itself. Never raises."""
+    try:
+        found = psutil.Process(process.pid)
+        family = [*found.children(recursive=True), found]
+    except psutil.Error:
+        family = []
+    try:
+        process.terminate()
+    except Exception:
+        pass
+    for member in family:
+        try:
+            member.terminate()
+        except psutil.Error:
+            pass
+    _, left = psutil.wait_procs(family, timeout=10)
+    for member in left:
+        try:
+            member.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(left, timeout=3)  # a killed process needs a moment to be gone
 
 
 def stop() -> dict:
@@ -316,14 +395,28 @@ def stop() -> dict:
                 member.kill()
             except psutil.Error:
                 pass
+        psutil.wait_procs(left, timeout=3)  # a killed process needs a moment to be gone
     if state and state.get("ended") is None:
+        if _alive(state) is not None:
+            # It did not end. Writing "stopped" now would let the page start a second run beside it.
+            _note(f"{state.get('strategy')} could not be stopped: its process is still running")
+            raise Refused("the run could not be stopped: its process is still running. Use scripts\\stop.ps1")
         _write(state | {"ended": datetime.now(UTC).isoformat(timespec="seconds"), "why": "stopped by hand"})
     return status()
 
 
 def main() -> int:
-    """`start <Strategy>`, `stop`, `feeds <Strategy>` (what scripts/start.ps1 asks before it starts), or nothing for the state."""
+    """`start <Strategy>`, `stop`, `feeds <Strategy>` and `free` (what scripts/start.ps1 asks before it starts), or nothing for the state."""
     wanted = sys.argv[1:] or ["status"]
+    if wanted == ["free"]:
+        found = others()
+        if found:
+            print(
+                f"STOPPED: paper trading already runs on this computer (process {', '.join(map(str, found))})."
+                " One strategy trades at a time: stop it first (Ctrl+C in its window, or scripts\\stop.ps1)"
+            )
+            _note("a second paper-trading run was not started: one already runs on this computer")
+        return 2 if found else 0
     if wanted[0] == "feeds" and len(wanted) == 2:
         found = unfed(wanted[1]) if NAME.fullmatch(wanted[1]) and (gated.STRATEGIES / f"{wanted[1]}.py").is_file() else ["no such strategy"]
         for reason in found:

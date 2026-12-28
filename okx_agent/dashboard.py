@@ -552,7 +552,10 @@ def estimate(wanted: Wanted) -> dict:
 def paper_trading(wanted: Wanted) -> dict:
     """Starts or stops paper trading on this computer. A refusal comes back with its reason."""
     if wanted.action == "stop":
-        found = paper.stop() | {"refused": None}
+        try:
+            found = paper.stop() | {"refused": None}
+        except paper.Refused as refused:  # its process is still running: the page says so, and still shows it as running
+            return paper.status() | {"refused": str(refused)}
         threading.Thread(target=_write_digest, daemon=True).start()
         return found
     if wanted.action == "seen":  # the owner has read that a run ended by itself. Nothing is started

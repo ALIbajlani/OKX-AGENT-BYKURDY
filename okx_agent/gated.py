@@ -4,6 +4,7 @@ A strategy built on this names its analysts and nothing else. It cannot change t
 of a trade, the stop loss or the journal, and `python -m okx_agent.gated <Strategy>` checks that.
 """
 
+import ast
 import importlib
 import logging
 import os
@@ -15,12 +16,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from freqtrade.enums import RunMode
+from freqtrade.enums.runmode import TRADE_MODES
 from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy
 from pandas import DataFrame, Series
 
 from okx_agent import journal, live_feed, regime, safety
-from okx_agent.analyst import WINDOW
+from okx_agent.analyst import WINDOW, Proposal
 from okx_agent.risk import ClosedTrade, Verdict, load_limits, review, room, silent, stop, stopped
 
 
@@ -33,6 +35,7 @@ FEEDS = ("funding", "basis", "adviser")
 # An order of a purchase is given up after minutes. A purchase approved for a candle that has no trade three
 # hours later never became one.
 UNFILLED_AFTER = timedelta(hours=3)
+INCIDENT_TRIES = 3  # how often one incident is tried on a busy journal before it is left to the log
 LOADING = threading.Lock()  # the dashboard asks from several threads, and loading changes what Python remembers
 # What Python itself writes into every class. Anything else a strategy defines beside its analysts is a
 # change to the gate, also a method with two underscores: an __init__ of its own could loosen the limits.
@@ -76,21 +79,57 @@ class GatedStrategy(IStrategy):
             journal.incident("stop loss", f"something tried to set it to {value}")
             raise ValueError("The stop loss is set in okx_agent/risk.py only")
 
+    def _unsafe(self, mode) -> list[str]:
+        """Why this run may not trade at all. Empty for a backtest, and for paper trading on a safe configuration.
+
+        The checks before the start are outside the strategy (scripts/start.ps1, paper.py), and somebody who
+        runs Freqtrade by hand goes past them. So the gate asks for itself: real money is never traded here,
+        and what the safety check refuses is refused here too, on the configuration Freqtrade really uses.
+        """
+        if mode not in TRADE_MODES:
+            return []
+        if mode != RunMode.DRY_RUN or self.config.get("dry_run") is not True:
+            return ["this is not a dry run, and real money is never traded here"]
+        return safety.violations(self.config)
+
+    def _incident(self, source: str, what: str, key: tuple) -> None:
+        """Writes an incident once for `key`: the engine asks every few seconds, and one failure would fill the journal."""
+        said = self.__dict__.setdefault("said", {})
+        if said.get(key, 0) >= INCIDENT_TRIES:
+            return
+        try:
+            journal.incident(source, what, self.patience)
+            said[key] = INCIDENT_TRIES  # written: it is not said again
+        except Exception:
+            # The journal was busy. It is tried again at the next questions, but not for ever: each try waits.
+            said[key] = said.get(key, 0) + 1
+            logger.exception("An incident could not be recorded: %s", what)
+
+    patience = journal.PATIENCE  # how long a write to the journal waits for another writer: shorter in paper trading
+
     def bot_start(self, **kwargs) -> None:
+        mode = self.dp.runmode if self.dp else RunMode.OTHER
+        refused = self._unsafe(mode)
+        if refused:
+            # Nothing of the strategy is set up, so every callback that follows fails, and a failure is a refusal.
+            self._incident("safety", f"{type(self).__name__} was not started: {'; '.join(refused)}", ("safety",))
+            raise ValueError(f"{type(self).__name__} may not trade: {'; '.join(refused)}")
         self.team = [make() for make in self.analysts]
         self.proposals = {analyst.name: {} for analyst in self.team}
         self.complete, self.market = {}, {}
         # For the look back at purchases the engine never asked about: the hour that is running,
         # the pairs held when it began, and what the gate was asked in it.
         self.hour, self.held, self.asked = None, set(), set()
-        mode = self.dp.runmode if self.dp else RunMode.OTHER
         self.live, self.started = mode == RunMode.DRY_RUN, datetime.now(UTC)
+        self.patience = journal.LIVE_PATIENCE if self.live else journal.PATIENCE
         # Only a live run may hear what OKX says now about funding and swap prices. A backtest reads the files alone.
         live_feed.live = self.live
         # Every strategy has a paper-trading run of its own, so two of them never share decisions.
         name = type(self).__name__
         run = f"{journal.LIVE} {name}" if self.live else f"{journal.label or mode.value} {self.started:%F %T.%f}"
-        self.journals = {analyst.name: journal.Journal(run, analyst.name, strategy=name) for analyst in self.team}
+        self.journals = {
+            analyst.name: journal.Journal(run, analyst.name, strategy=name, patience=self.patience) for analyst in self.team
+        }
         self.journal = self.journals[self.team[0].name]
         # Purchases the gate approved whose order has not been filled yet: (pair, candle) -> the analyst.
         self.pending: dict[tuple, str] = {}
@@ -139,14 +178,43 @@ class GatedStrategy(IStrategy):
         # Live only: a market that has gone quiet switches buying off until a person resumes it.
         if not self.live or stopped():
             return
-        newest = []
-        for pair in self.dp.current_whitelist():
-            frame, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
-            newest.append(None if frame.empty else frame["date"].iloc[-1].to_pydatetime())
+        newest = [self._newest(pair) for pair in self.dp.current_whitelist()]
         if silent(newest, self.started, current_time, self.limits):
             reason = f"no new OKX candle for {self.limits.max_silence}"
             stop(reason)
-            journal.incident("watchdog", reason)
+            journal.incident("watchdog", reason, self.patience)
+
+    def _newest(self, pair: str) -> datetime | None:
+        """Opening time of the newest candle that has arrived for a pair. None when none has.
+
+        Both the candles analysed in the loop before and the ones the engine fetched a moment ago are read.
+        After the computer slept for hours the analysed ones are old while fresh ones are already here, and
+        judging by them alone switched buying off with "no new candle" although the candles had come.
+        """
+        found = []
+        for read in (lambda: self.dp.get_analyzed_dataframe(pair, self.timeframe)[0], lambda: self.dp.ohlcv(pair, self.timeframe)):
+            try:
+                frame = read()
+            except Exception:
+                continue  # a source that cannot be read has brought no candle
+            if frame is not None and len(frame):
+                found.append(frame["date"].iloc[-1].to_pydatetime())
+        return max(found, default=None)
+
+    def _failed(self, analyst, pair: str, candles: DataFrame, error: Exception) -> Proposal:
+        """What stands in for the proposal of an analyst that raised, in paper trading: nothing is proposed.
+
+        It is written down once for the analyst, the pair and the kind of error. The other analysts and the
+        other pairs go on, the gate keeps its facts, and a trade this analyst opened is closed by the stop
+        loss alone until the analyst works again.
+        """
+        self._incident(
+            "analyst",
+            f"{analyst.name} failed on {pair}: {error!r}. It proposes nothing for this pair until it works again,"
+            " so only the stop loss closes a trade it opened",
+            ("analyst", analyst.name, pair, type(error).__name__),
+        )
+        return Proposal(pair, candles["date"].iloc[-1].to_pydatetime(), "hold", 0.0, f"the analyst failed: {error!r}"[:200])
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         pair = metadata["pair"]
@@ -161,7 +229,13 @@ class GatedStrategy(IStrategy):
             actions = []
             for end in range(1, len(dataframe) + 1):
                 # The analyst is handed only the past, so it cannot look ahead.
-                proposal = analyst.propose(pair, dataframe.iloc[max(0, end - WINDOW) : end])
+                seen = dataframe.iloc[max(0, end - WINDOW) : end]
+                try:
+                    proposal = analyst.propose(pair, seen)
+                except Exception as error:
+                    if not self.live:
+                        raise  # a backtest of a broken analyst measures nothing: it stops and says so
+                    proposal = self._failed(analyst, pair, seen, error)
                 self.proposals[analyst.name][pair, proposal.candle] = proposal
                 self.complete[pair, proposal.candle] = gapless[end - 1]
                 actions.append(proposal.action)
@@ -212,7 +286,7 @@ class GatedStrategy(IStrategy):
                 verdict = self._verdict(proposal, stake, ended, holding)
             except Exception as error:
                 logger.exception("%s, and the risk layer could not be asked about it", where)
-                journal.incident("journal", f"{where}, and the risk layer could not be asked about it: {error!r}")
+                journal.incident("journal", f"{where}, and the risk layer could not be asked about it: {error!r}", self.patience)
                 continue
             if verdict.approved and len(held) >= self.limits.max_open_trades:
                 # Every seat was taken when the hour began, and one came free in it only after the engine
@@ -220,7 +294,7 @@ class GatedStrategy(IStrategy):
                 verdict = Verdict(False, ("too many open trades",))
             if verdict.approved:
                 # No limit stood in the way. A purchase that did not happen is never written as approved.
-                journal.incident("journal", f"{where}, and no limit explains why")
+                journal.incident("journal", f"{where}, and no limit explains why", self.patience)
             else:
                 self.journals[analyst.name].record(proposal, verdict)
 
@@ -315,7 +389,7 @@ class GatedStrategy(IStrategy):
                 # Nothing is bought on an old candle. It is said once, not at every question of the hour.
                 if (pair, candle) not in self.late:
                     self.late.add((pair, candle))
-                    journal.incident("market data", f"{pair}: the candle of {candle:%F %H:%M} has not arrived, so nothing is bought on the one before it")
+                    journal.incident("market data", f"{pair}: the candle of {candle:%F %H:%M} has not arrived, so nothing is bought on the one before it", self.patience)
                 return False
             verdict = self._verdict(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
             if verdict.approved:
@@ -327,11 +401,28 @@ class GatedStrategy(IStrategy):
             return side == "long" and verdict.approved
         except Exception as error:
             logger.exception("Risk gate failed for %s, entry refused", pair)
-            try:
-                journal.incident("risk gate", f"{pair}: {error!r}")
-            except Exception:
-                logger.exception("The refusal could not be recorded")
+            # Said once for the pair, the hour and the kind of failure: the engine asks again every few seconds.
+            # Nothing here may raise: Freqtrade reads an exception as a yes.
+            self._incident("risk gate", f"{pair}: {error!r}", ("risk gate", pair, str(current_time)[:13], type(error).__name__))
             return False
+
+    def check_entry_timeout(self, pair, trade, order, current_time, **kwargs) -> bool:
+        """While buying is switched off, a purchase whose order still waits is withdrawn.
+
+        The switch is read when a purchase is proposed. An order placed a moment before it was pressed would
+        otherwise wait for its ten minutes and could still be filled. Yes means: cancel it. Paper trading only.
+        """
+        try:
+            off = bool(self.live and stopped())
+        except Exception:
+            logger.exception("The kill switch could not be read for %s, so its waiting purchase is withdrawn", pair)
+            off = True  # a switch that cannot be read counts as pressed, as it does for a new purchase
+        if off:
+            self._incident(
+                "kill switch", f"{pair}: buying is switched off, so the purchase that was still waiting is withdrawn",
+                ("kill switch", pair, getattr(order, "order_id", None)),
+            )  # fmt: skip
+        return off
 
     def order_filled(self, pair, trade, order, current_time, **kwargs) -> None:
         own, number = self.journals.get(trade.enter_tag, self.journal), getattr(trade, "id", None)
@@ -346,7 +437,36 @@ class GatedStrategy(IStrategy):
         result = trade.calculate_profit(order.safe_price)
         reason = trade.exit_reason or order.ft_order_side
         if not own.close(pair, reason, result.profit_ratio, result.profit_abs, current_time, number):
-            journal.incident("journal", f"{pair}: the result of trade {number} found no decision to be written to")
+            journal.incident("journal", f"{pair}: the result of trade {number} found no decision to be written to", self.patience)
+
+
+def _names(node: ast.AST, name: str) -> bool:
+    """Whether this statement gives something the name: a class of that name, or another class assigned to it."""
+    if isinstance(node, ast.ClassDef):
+        return node.name == name
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+    return any(isinstance(target, ast.Name) and target.id == name for target in targets)
+
+
+def _twins(name: str, file: Path) -> list[str]:
+    """Other strategy files that define a class of this name themselves.
+
+    Freqtrade does not load `<name>.py`: it goes through the folder in the order of the file names and takes
+    the first file that defines a strategy class called `name`. A second file with such a class, earlier in
+    that order, would be the one that trades, and it is not the file that was judged here.
+    """
+    found = []
+    for other in sorted(STRATEGIES.glob("*.py")):
+        if other.resolve() == file.resolve():
+            continue
+        try:
+            # The bytes, as Python itself reads a file: a byte order mark or a coding line must not hide a class.
+            tree = ast.parse(other.read_bytes())
+        except (OSError, ValueError, SyntaxError):
+            continue  # a file Python cannot read defines nothing Freqtrade could load
+        if any(_names(node, name) for node in ast.walk(tree)):
+            found.append(other.name)
+    return found
 
 
 def ungated(name: str) -> list[str]:
@@ -354,6 +474,12 @@ def ungated(name: str) -> list[str]:
     file = STRATEGIES / f"{name}.py"
     if not NAME.fullmatch(name) or not file.is_file():
         return [f"{name} cannot be loaded: {STRATEGIES.name} holds no strategy file of that name"]
+    twins = _twins(name, file)
+    if twins:
+        return [
+            f"{name} is also defined in {', '.join(twins)}: Freqtrade could load that class instead of the one in"
+            f" {file.name}, and it is not the one judged here"
+        ]
     with LOADING:
         # What is judged is the file as it stands now, because that is what Freqtrade loads in a process of
         # its own. Python would hand back what an earlier check loaded: a program that stays open (the

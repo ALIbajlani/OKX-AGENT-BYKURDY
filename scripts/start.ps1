@@ -26,6 +26,10 @@ try {
     if ($LASTEXITCODE) { exit 2 }
     # --dry-run is a second lock: it overrides whatever the configuration says.
     New-Item -ItemType Directory -Force user_data\logs | Out-Null
+    # One strategy trades at a time, whoever started it: each run keeps the limits for itself alone.
+    # Asked last, just before the start, so that nothing started during the checks above is missed.
+    & $python -m okx_agent.paper free
+    if ($LASTEXITCODE) { exit 2 }
     & $python -m freqtrade trade --dry-run $options --userdir user_data `
         --db-url "sqlite:///user_data/paper-$Strategy.sqlite" --logfile "user_data\logs\freqtrade-$Strategy.log" --strategy $Strategy
     exit $LASTEXITCODE

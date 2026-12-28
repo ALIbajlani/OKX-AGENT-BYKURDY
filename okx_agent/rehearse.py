@@ -9,7 +9,9 @@ trades. Only three things are stand-ins: the exchange (candles come from the sto
 filled or given up by the script), the clock (the rehearsal's own), and the wallet (none is kept).
 
 Nothing of the owner's is written: the journal, the kill switch, the limits and the trades are files of a
-temporary folder that is removed at the end. No network, no model, no money, pretend or real.
+temporary folder that is removed at the end. No network, no model, no money, pretend or real: a strategy
+that reads funding rates or swap prices beside the candles reads them from the stored files here, as a
+backtest does, and the live feed is closed for as long as the rehearsal runs.
 """
 
 import argparse
@@ -33,7 +35,7 @@ from freqtrade.persistence import LocalTrade, Order, Trade
 from freqtrade.persistence.models import PairLock, WalletHistory, _CustomData, _KeyValueStoreModel, init_db
 from freqtrade.resolvers import StrategyResolver
 
-from okx_agent import adviser, gated, journal, risk, safety
+from okx_agent import adviser, gated, journal, live_feed, risk, safety
 from okx_agent.analyst import WINDOW
 from okx_agent.backtest import COST
 from okx_agent.market_data import OKX_DATA
@@ -63,6 +65,11 @@ class _Exchange:
         frame = self.frames[pair_interval[0]]
         end = int(frame["date"].searchsorted(self.newest, side="right"))
         return frame.iloc[max(0, end - SEEN) : end].reset_index(drop=True)
+
+
+def _no_network(*arguments, **how):
+    """Stands where the live feed reaches OKX: a rehearsal that asked the network would not be a rehearsal."""
+    raise OSError("the rehearsal does not use the network")
 
 
 class _Kept:
@@ -177,6 +184,7 @@ class _Rehearsal:
         self.asked: list[tuple] = []  # every question to the gate: (moment, pair, was the switch on, the answer)
         self.errors: list[str] = []  # callbacks that raised: Freqtrade would have gone on, the rehearsal says so
         self.cursed: tuple | None = None  # the purchase whose orders are never filled: (pair, candle)
+        self.withdrawn: list[tuple] = []  # purchases the gate withdrew while they waited, because buying was switched off
         self.seen = {name: {"at": None, "acted": False, "what": "its hour never came"} for name in events}
         self.count = 0
         self.url = f"sqlite:///{(folder / 'trades.sqlite').as_posix()}"
@@ -191,6 +199,9 @@ class _Rehearsal:
         # bot_start reads the clock for `self.started`. The rehearsal has put its own clock where the gate
         # reads it (`gated.datetime`, see `run`), so the watchdog and `_resume` count from the rehearsed hour.
         strategy.bot_start()
+        # The gate has just opened the live feed, as it does for paper trading. The rehearsal promises no
+        # network, so the feed is closed again: funding rates and swap prices come from the stored files alone.
+        live_feed.live = False
         self.strategy = strategy
         self.instances.append(strategy)
         self.begun.append(self.clock.now)
@@ -300,7 +311,15 @@ class _Rehearsal:
         for sent in waiting:
             trade = Trade.session.get(Trade, sent["trade"])
             stamp = int(now.timestamp() * 1000)
-            if sent["never"]:
+            # A purchase that still waits is put to the strategy first, as Freqtrade does at every question: while
+            # buying is switched off the gate withdraws it. An error counts as "let it wait", as in Freqtrade.
+            withdrawn = sent["order"]["side"] == "buy" and not sent["never"] and bool(self.call(
+                "check_entry_timeout", False, pair=trade.pair, trade=trade,
+                order=trade.select_order_by_order_id(sent["order"]["id"]), current_time=now,
+            ))  # fmt: skip
+            if withdrawn:
+                self.withdrawn.append((trade.pair, now))
+            if sent["never"] or withdrawn:
                 trade.update_order(sent["order"] | {"status": "canceled", "timestamp": stamp})
                 trade.delete()  # a trade whose only order was cancelled in full is removed from the database
                 continue
@@ -422,7 +441,7 @@ class _Rehearsal:
             during = [answer for moment, _, _, answer in self.asked if pressed <= moment < until]
             worded = sum(1 for row in decisions if not row[3] and OFF in row[4].split("; ") and pressed - HOUR <= datetime.fromisoformat(row[2]) < until)
             shown = not any(during) and worded > 0
-            self.seen["kill"] |= {"acted": shown, "what": f"{len(during)} purchases were put to the gate while the switch was on, {sum(during)} approved, {worded} recorded as refused with '{OFF}'" + ("" if worded else ": nothing was proposed in that time, so the switch was not put to the test")}
+            self.seen["kill"] |= {"acted": shown, "what": f"{len(during)} purchases were put to the gate while the switch was on, {sum(during)} approved, {worded} recorded as refused with '{OFF}', {len(self.withdrawn)} waiting purchases withdrawn" + ("" if worded else ": nothing was proposed in that time, so the switch was not put to the test")}
         if self.seen.get("resume", {}).get("at"):
             since = datetime.fromisoformat(self.seen["resume"]["at"])
             bought = sum(1 for moment, _, off, answer in self.asked if moment >= since and answer and not off)
@@ -461,7 +480,12 @@ class _Rehearsal:
         while_off = [f"{pair} {moment:%F %H:%M}" for moment, pair, off, answer in self.asked if off and answer]
         runs = [name for (name,) in self.rows("SELECT run FROM runs")] + [name for (name,) in self.rows("SELECT DISTINCT run FROM decisions")]
         # During a scripted silence two safeguards speak as they should: the watchdog, and the gate that buys nothing on an old candle.
-        unexpected = [f"{source}: {what}" for source, what in incidents if source not in ("watchdog", "market data") or "silence" not in self.events]
+        # What the script itself calls for is no failure: a silence makes the watchdog speak, and while buying is
+        # off (pressed, or switched off by the watchdog) the gate says that it withdrew a purchase that still waited.
+        scripted = ({"watchdog", "market data"} if "silence" in self.events else set()) | (
+            {"kill switch"} if {"silence", "kill"} & set(self.events) else set()
+        )
+        unexpected = [f"{source}: {what}" for source, what in incidents if source not in scripted]
         untied = self.untied()
         twice = sorted(number for number, times in Counter(row[5] for row in decisions if row[5] is not None).items() if times > 1)
 
@@ -478,7 +502,7 @@ class _Rehearsal:
             check("no two decisions carry the same trade number", twice, f"{len(by_number)} numbers, each on one decision"),
             check(f"the journal has one run, {run}", [] if set(runs) == {run} and len(self.rows("SELECT 1 FROM runs")) == 1 else [f"runs found: {sorted(set(runs))}"], "one run"),
             check("no callback of the strategy raised", self.errors, "none raised"),
-            check("no safeguard had to report a failure", unexpected, f"{len(incidents)} incidents, all of them about the scripted silence" if incidents else "no incident"),
+            check("no safeguard had to report a failure", unexpected, f"{len(incidents)} incidents, all of them about the scripted troubles" if incidents else "no incident"),
         ]
         checks += [{"name": f"the scripted {name} was put to the test and had its effect", "ok": found["acted"], "what": found["what"]} for name, found in self.seen.items()]
         refusals = Counter(reason for row in decisions if not row[3] for reason in row[4].split("; "))
@@ -527,6 +551,11 @@ def run(strategy: str, *, hours: int = 72, data: Path | None = None, events: dic
         kept.set(journal, "EXPERIMENTS", folder / "experiments.sqlite")
         kept.set(risk, "STOP", folder / "STOP")
         kept.set(risk, "LOCAL", folder / "risk.local.json")
+        # Nothing of the rehearsal may reach OKX: the feed stays closed, a question to it is an error, and its
+        # refresher is never started. What the program held before the rehearsal comes back at the end.
+        kept.set(live_feed, "live", False)
+        kept.set(live_feed, "read", _no_network)
+        kept.set(live_feed, "_start", lambda: None)
         if hasattr(adviser, "budget"):
             kept.set(adviser, "budget", 0)  # no model is asked: an analyst that would ask gets no answer
         # The two places that read the real clock: the gate when it starts, and Freqtrade when it asks whether a candle is too old.

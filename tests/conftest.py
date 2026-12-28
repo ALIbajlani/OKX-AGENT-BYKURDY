@@ -1,6 +1,39 @@
+import socket
+import urllib.request
+
 import pytest
 
 from okx_agent import adviser, compare, evaluate, journal, live_feed, paper, risk
+
+
+LOCAL = {None, "", "localhost", "127.0.0.1", "::1", "0.0.0.0", "::"}
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """No test may reach another computer, whatever code it runs. This computer's own address stays open."""
+    real = socket.getaddrinfo
+
+    def only_here(host, *more, **how):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name not in LOCAL and name != socket.gethostname():
+            raise AssertionError(f"a test tried to reach {name!r} over the network")
+        return real(host, *more, **how)
+
+    monkeypatch.setattr(socket, "getaddrinfo", only_here)
+    # Nor through a proxy of this computer, which would be reached at a local address and ask on the test's behalf.
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+
+
+@pytest.fixture(autouse=True)
+def no_paper_trading(monkeypatch):
+    """No test takes a real run on this computer for one of its own: whatever runs here, the tests see none.
+
+    Whether OKX is reachable is asked over the network, and `no_network` makes that an error: a start that
+    asked the real OKX once started a real `freqtrade trade` wherever OKX answered.
+    """
+    monkeypatch.setattr(paper, "others", lambda: [])
 
 
 @pytest.fixture(autouse=True)

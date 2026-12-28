@@ -300,11 +300,14 @@ def per_question(model: str) -> dict | None:
     price = PRICES.get(model)
     if price is None:
         return None
+    # An answer is kept under the name it was asked by, and that name says the way it went: through the Claude
+    # plan it is "<model> through the plan". The kept answers of the way in use are the ones that count.
+    name = f"{model} through the plan" if by_plan() else model
     with closing(_answers()) as db:
         count, tokens_in, tokens_out = db.execute(
             "SELECT count(*), avg(input_tokens), avg(output_tokens) FROM answers"
             " WHERE model = ? AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL",
-            (model,),
+            (name,),
         ).fetchone()
     if count >= ENOUGH:
         tokens_in, tokens_out, basis = round(tokens_in), round(tokens_out), "kept answers"

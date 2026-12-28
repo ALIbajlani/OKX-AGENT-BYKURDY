@@ -40,6 +40,42 @@ def _credentials(node: Any, where: str) -> list[str]:
     return hits
 
 
+# Settings Freqtrade lets a configuration (a file, or a FREQTRADE__* variable) put over the strategy's own.
+# Each of these would change how a trade is left or enlarged behind the gate's back: the analyst that opened
+# a trade would no longer close it, or the engine would close and add by rules nobody measured.
+MUST_BE_OFF = ("exit_profit_only", "trailing_stop", "use_custom_stoploss", "position_adjustment_enable", "ignore_roi_if_entry_signal")
+# Ways to steer or watch the bot from outside this computer. The local page and FreqUI on 127.0.0.1 are the only ones.
+REMOTE = ("telegram", "webhook", "discord", "external_message_consumer")
+
+
+def _exits_and_remote(config: dict[str, Any]) -> list[str]:
+    found = []
+    if config.get("use_exit_signal", True) is not True:
+        found.append("use_exit_signal must not be false: the analyst that opened a trade could no longer close it")
+    found += [f"{name} must be false: it changes how trades are left or enlarged" for name in MUST_BE_OFF if config.get(name)]
+    if config.get("minimal_roi"):
+        found.append("minimal_roi must be empty: no profit target is part of any strategy here")
+    if config.get("timeframe") not in (None, "1h"):
+        found.append("timeframe must be '1h'")
+    if config.get("process_only_new_candles", True) is not True:
+        found.append("process_only_new_candles must not be false")
+    for name in REMOTE:
+        part = config.get(name)
+        if isinstance(part, dict) and part.get("enabled"):
+            found.append(f"{name}.enabled must be false: nothing outside this computer may steer or watch the bot")
+    return found
+
+
+def readable(error: Exception) -> str:
+    """What may be said of a configuration that could not be read: its first line, and nothing of the file.
+
+    Freqtrade adds the text around a syntax error to its message, up to 160 characters of the file. In the
+    file of the local login that can be the password, and the message goes to the screen and into the journal.
+    """
+    lines = str(error).splitlines() or [""]
+    return f"{type(error).__name__}: {lines[0][:200]}"
+
+
 def violations(config: dict[str, Any]) -> list[str]:
     """Reasons to refuse this configuration. Never includes a credential's value."""
     found = []
@@ -65,7 +101,7 @@ def violations(config: dict[str, Any]) -> list[str]:
         for name in ("password", "jwt_secret_key"):
             if len(str(api.get(name) or "")) < 16:
                 found.append(f"api_server.{name} must have at least 16 characters")
-    return found
+    return found + _exits_and_remote(config)
 
 
 def main() -> int:
@@ -73,7 +109,7 @@ def main() -> int:
     try:
         found = violations(effective_config(*sys.argv[1:]))
     except Exception as error:
-        print(f"REFUSED: configuration could not be read: {error}")
+        print(f"REFUSED: configuration could not be read: {readable(error)}")
         return 1
     for reason in found:
         print(f"REFUSED: {reason}")
