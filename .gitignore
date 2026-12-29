@@ -35,3 +35,7 @@ __pycache__/
 
 # The kill switch is a state of this computer, not of the project
 user_data/STOP
+
+# Settings of the tools on this computer
+.claude/
+.playwright-mcp/
