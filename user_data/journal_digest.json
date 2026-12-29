@@ -6,11 +6,25 @@
    "what": "api_server.password must have at least 16 characters"
   }
  ],
- "journal_bytes": 25411584,
+ "journal_bytes": 25415680,
  "line": "2026-05-19T00:00:00+00:00",
- "made": "2026-12-29T08:57:24+00:00",
+ "made": "2026-12-29T11:25:03+00:00",
  "paper": [],
  "strategies": {
+  "AgentSlowTrend": {
+   "approved": 0,
+   "closed": 0,
+   "first": "2026-12-29T09:49:29.390409+00:00",
+   "hidden": 0,
+   "kind": "dry_run",
+   "last": null,
+   "profit": null,
+   "proposals": 0,
+   "refusals": {},
+   "refused": 0,
+   "run": "dry_run AgentSlowTrend",
+   "unfilled": 0
+  },
   "EmaCrossDemo": {
    "approved": 321,
    "closed": 321,
