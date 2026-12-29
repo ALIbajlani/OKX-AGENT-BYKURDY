@@ -255,16 +255,18 @@ class Journal:
     def record(self, p: Proposal, verdict: Verdict, facts: dict | None = None, decided: datetime | None = None) -> str | None:
         """Writes one answer of the gate and gives the name of the decision.
 
-        Repeated identical answers are skipped: live trading asks every few seconds. `facts` is what the
-        rules were asked with, so that the answer can be worked out again from the line alone.
+        Repeated identical answers are skipped: live trading asks every few seconds. An answer is the same
+        only with the same confidence: an adviser that was not heard and then objects is refused twice in the
+        same words, and the second is another decision. `facts` is what the rules were asked with, so that the
+        answer can be worked out again from the line alone.
         """
         answer = (int(verdict.approved), "; ".join(verdict.reasons))
         candle = p.candle.isoformat()
         before = self.db.execute(
-            "SELECT approved, risk_reasons, decision_id FROM decisions WHERE run=? AND pair=? AND candle=? ORDER BY id",
+            "SELECT approved, risk_reasons, decision_id, confidence FROM decisions WHERE run=? AND pair=? AND candle=? ORDER BY id",
             (self.run, p.pair, candle),
         ).fetchall()
-        if before and before[-1][:2] == answer:
+        if before and before[-1][:2] == answer and before[-1][3] == p.confidence:
             return before[-1][2]
         named = name(self.run, self.analyst, p.pair, candle, len(before))
         self.db.execute(

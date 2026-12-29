@@ -30,7 +30,7 @@ import tempfile
 import time
 import unicodedata
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -115,6 +115,10 @@ class Advice:
     objects: bool
     reason: str  # one plain sentence in English
     reason_ar: str  # the same in Arabic
+    # Where the answer came from, so that a decision can name the answer it hung on. Not part of what was said.
+    key: str = field(default="", compare=False)  # the name of the question it answers (see `named`)
+    answered: str = field(default="", compare=False)  # when the model gave it, which may be long before it is used
+    model: str = field(default="", compare=False)  # the model, and the way it was reached
 
 
 class Unheard(Exception):
@@ -240,19 +244,24 @@ def _silent(why: str) -> None:
         journal.incident("adviser", f"the adviser was not heard: {why}")
 
 
+def named(model: str, system: str, question: str) -> tuple[str, str]:
+    """The name an answer is kept under, and the model as it is reached. Another word anywhere is another name."""
+    # Claude Code wraps a question in its own way, so an answer through it is not the library's answer.
+    name = f"{model} through the plan" if by_plan() else model
+    return hashlib.sha256("\n".join((name, EFFORT, system, question)).encode()).hexdigest(), name
+
+
 def ask(model: str, system: str, question: str) -> Advice | None:
     """The adviser's answer to this exact question, from the kept answers when it was asked before. None: not heard."""
     global asked, quiet_until
-    # Claude Code wraps a question in its own way, so an answer through it is not the library's answer.
-    name = f"{model} through the plan" if by_plan() else model
-    key = hashlib.sha256("\n".join((name, EFFORT, system, question)).encode()).hexdigest()
+    key, name = named(model, system, question)
     with closing(_answers()) as db:
-        kept = db.execute("SELECT objects, reason, reason_ar FROM answers WHERE key = ?", (key,)).fetchone()
+        kept = db.execute("SELECT objects, reason, reason_ar, asked, model FROM answers WHERE key = ?", (key,)).fetchone()
     if kept:  # always free, and always used
         tally["kept"] += 1
         if counting is not None:
             _seen[key] = (model, True)
-        return Advice(bool(kept[0]), kept[1], kept[2])
+        return Advice(bool(kept[0]), kept[1], kept[2], key, kept[3] or "", kept[4] or name)
     if counting is not None:
         counting.add(key)
         _seen[key] = (model, False)
@@ -275,7 +284,8 @@ def ask(model: str, system: str, question: str) -> Advice | None:
         answer = send(model, system, question)
         if type(answer.get("objects")) is not bool:
             raise Unheard("an answer of the wrong shape")
-        advice = Advice(answer["objects"], clean(answer.get("reason", "")), clean(answer.get("reason_ar", "")))
+        answered = datetime.now(UTC).isoformat(timespec="seconds")
+        advice = Advice(answer["objects"], clean(answer.get("reason", "")), clean(answer.get("reason_ar", "")), key, answered, name)
         if not advice.reason:
             raise Unheard("an answer without a reason")
     except Unheard as error:
@@ -289,7 +299,7 @@ def ask(model: str, system: str, question: str) -> Advice | None:
     with closing(_answers()) as db, db:
         db.execute(
             "INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (key, datetime.now(UTC).isoformat(timespec="seconds"), name, question, int(advice.objects),
+            (key, advice.answered, name, question, int(advice.objects),
              advice.reason, advice.reason_ar, answer.get("input_tokens"), answer.get("output_tokens")),
         )  # fmt: skip
     return advice

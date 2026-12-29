@@ -10,6 +10,7 @@ Experimental. The question below is the rule: it was written before any answer h
 a word of it is a new experiment (this file is part of the version the evaluation records).
 """
 
+import hashlib
 from dataclasses import replace
 
 import numpy as np
@@ -17,7 +18,7 @@ import talib
 from AgentSlowTrend import SlowTrendAnalyst
 from pandas import DataFrame
 
-from okx_agent import adviser, regime
+from okx_agent import adviser, journal, regime
 from okx_agent.analyst import WINDOW, Proposal
 from okx_agent.gated import GatedStrategy
 
@@ -104,6 +105,11 @@ def question(seen: dict[str, float], state: str) -> str:
     )  # fmt: skip
 
 
+# The version of what the adviser is told and asked: the model and how hard it thinks, the instructions, and the
+# question as it is worded around an invented hour. A changed word anywhere is another version.
+PROMPT = hashlib.sha256("\n".join((MODEL, adviser.EFFORT, SYSTEM, question(EXAMPLE, "state"))).encode()).hexdigest()[:16]
+
+
 def decide(technical: Proposal, advice: adviser.Advice | None, seen: dict[str, float]) -> Proposal:
     """What becomes of a purchase the technical analyst proposes, once the adviser has been asked."""
     if advice is None:
@@ -131,6 +137,7 @@ class AdviserTrendAnalyst:
     def __init__(self) -> None:
         self.technical = SlowTrendAnalyst()
         self.waiting = {}  # what the adviser would be asked about each proposed purchase
+        self.given = {}  # what it answered, and which answer that was: (pair, candle) -> the link the gate writes down
 
     def propose(self, pair: str, candles: DataFrame) -> Proposal:
         found = self.technical.propose(pair, candles)
@@ -144,7 +151,25 @@ class AdviserTrendAnalyst:
     def second_opinion(self, proposal: Proposal) -> Proposal:
         """The gate asks for this once nothing else stands against the purchase: most proposals find no free seat."""
         found, seen, asked = self.waiting[proposal.pair, proposal.candle]
-        return decide(found, adviser.ask(MODEL, SYSTEM, asked), seen)
+        advice = adviser.ask(MODEL, SYSTEM, asked)
+        if advice is not None and advice.key != adviser.named(MODEL, SYSTEM, asked)[0]:
+            # An answer to another question is no answer to this one, whatever it says. Nothing is bought on it.
+            journal.incident("adviser", f"{proposal.pair}: the answer handed back for {proposal.candle} belongs to another question, so it was not used")
+            advice = None
+        self.given[proposal.pair, proposal.candle] = {
+            "heard": advice is not None,
+            "objects": None if advice is None else advice.objects,
+            "answer": None if advice is None else advice.key,  # its name in the kept answers (advice.sqlite)
+            "answered": None if advice is None else advice.answered,
+            "model": None if advice is None else advice.model,
+            "prompt": PROMPT,
+            "shown": hashlib.sha256(asked.encode()).hexdigest()[:16],  # what it was shown of this coin and hour
+        }
+        return decide(found, advice, seen)
+
+    def advice_given(self, pair: str, candle) -> dict | None:
+        """Which answer a purchase of this coin and hour hung on. The adviser is told neither: the link is kept here."""
+        return self.given.get((pair, candle))
 
 
 class AdviserTrend(GatedStrategy):

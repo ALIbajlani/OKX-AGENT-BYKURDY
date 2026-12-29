@@ -501,6 +501,21 @@ class GatedStrategy(IStrategy):
             reason=heard.reason, evidence=heard.evidence,
         )  # fmt: skip
 
+    def _advice(self, tag: str, pair: str, candle: datetime) -> dict | None:
+        """Which answer the analyst's adviser gave for this purchase, as the analyst names it. None: it has no adviser.
+
+        Written beside the decision and never decided on. If it cannot be read, that is what is written.
+        """
+        given = next((getattr(analyst, "advice_given", None) for analyst in self.team if analyst.name == tag), None)
+        if given is None:
+            return None
+        try:
+            found = given(pair, candle)
+            return dict(found) if found is not None else {"heard": None, "why": "the analyst kept no link for this purchase"}
+        except Exception as error:
+            logger.exception("The adviser's answer for %s could not be linked to the decision", pair)
+            return {"heard": None, "why": f"the link could not be read: {error!r}"}
+
     def confirm_trade_entry(self, pair, order_type, amount, rate, time_in_force, current_time,
                             entry_tag, side, **kwargs) -> bool:  # fmt: skip
         # Freqtrade treats an exception here as "yes", so every failure must become "no".
@@ -529,6 +544,9 @@ class GatedStrategy(IStrategy):
             if verdict.approved:
                 proposal = self._heard(entry_tag, proposal)
                 verdict, facts = self._judged(proposal, amount * rate, current_time, Trade.get_trades_proxy(is_open=True))
+                advice = self._advice(entry_tag, pair, candle)
+                if advice is not None:
+                    facts["advice"] = advice  # which answer of its adviser the decision hung on
             self.journals[entry_tag].record(proposal, verdict, facts, current_time)
             self._outranked(entry_tag, pair, candle)
             if side == "long" and verdict.approved:
