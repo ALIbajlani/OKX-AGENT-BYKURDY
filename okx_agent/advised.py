@@ -70,6 +70,9 @@ def _rows(db, run: str) -> list[dict]:
     if late:
         raise ValueError(f"{run} holds {late} decisions of the kept-aside period (from {cut:%F}): nothing is measured on those")
     for row in rows:
+        # Bought before the line and held past it: what came of it rests on kept-aside prices, so it counts as not known.
+        if cut is not None and row["closed"] and Timestamp(row["closed"]) >= cut:
+            row["profit_usdt"] = None
         try:
             facts = json.loads(row["facts"]) if row.get("facts") else {}
         except ValueError:

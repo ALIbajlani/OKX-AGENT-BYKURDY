@@ -102,6 +102,18 @@ def test_the_kept_aside_period_is_not_measured_in_either_run(monkeypatch):
         advised.of()
 
 
+def test_a_purchase_held_past_the_line_counts_as_one_whose_outcome_is_not_known(monkeypatch):
+    plain, with_adviser = book("AgentSlowTrend"), book("AdviserTrend")
+    decided(plain, 1, -2.0)  # closes at hour 10
+    decided(plain, 5, -7.0)  # bought before the line, and closes at hour 14: past it
+    decided(with_adviser, 1, advice=link(True))
+    decided(with_adviser, 5, advice=link(True, "a2"))
+    monkeypatch.setattr(backtest, "line", lambda *_: __import__("pandas").Timestamp(START + timedelta(hours=12)))
+    found = advised.of()
+    assert (found["objected"], found["objections_known"], found["objections_unknown"]) == (2, 1, 1)
+    assert found["avoided_losses"] == 2.0 and found["without"]["trades"] == 1
+
+
 def test_two_runs_of_different_periods_or_limits_are_not_set_side_by_side():
     plain, with_adviser = book("AgentSlowTrend"), book("AdviserTrend")
     decided(plain, 1, 1.0)

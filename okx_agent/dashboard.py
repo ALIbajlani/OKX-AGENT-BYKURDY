@@ -29,7 +29,7 @@ from pandas import DataFrame, Timestamp
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from okx_agent import adviser, backtest, compare, digest, evaluate, intelligence, journal, market_data, memory, paper
+from okx_agent import adviser, backtest, compare, digest, evaluate, insight, intelligence, journal, market_data, memory, paper
 from okx_agent import refresh, replay, risk, safety, versus
 from okx_agent.backtest import COST
 from okx_agent.market_data import HOUR, OKX_DATA, LocalOkxCandles
@@ -673,6 +673,17 @@ def state(kind: str = "backtest", run: str | None = None) -> dict:
     ends += [x for d in answer["decisions"] for x in (d["time"], d["closed"]) if x]
     answer["end"] = max(ends)
     return answer
+
+
+@app.get("/api/insight")
+def insight_read(run: str | None = None) -> dict:
+    """The six readings of the Insight section, for the run the page shows. It reads and decides nothing."""
+    if run is not None and run not in [found["run"] for found in _runs()]:
+        raise HTTPException(404, "unknown run")
+    limits, _ = _limits()
+    # Paper trading happened once, in real time: its results are shown. A backtest's results after the line are not.
+    line = None if run is None or run.split(" ")[0] == journal.LIVE else _line()
+    return insight.of(run, line, limits, ground()["coins"]) | {"paper": paper.status(), "halted": risk.stopped()}
 
 
 @app.get("/api/replay")

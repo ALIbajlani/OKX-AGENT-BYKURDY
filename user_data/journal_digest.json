@@ -6,11 +6,131 @@
    "what": "api_server.password must have at least 16 characters"
   }
  ],
- "journal_bytes": 10039296,
+ "journal_bytes": 25411584,
  "line": "2026-05-19T00:00:00+00:00",
- "made": "2026-12-28T16:42:49+00:00",
+ "made": "2026-12-29T08:57:24+00:00",
  "paper": [],
  "strategies": {
+  "EmaCrossDemo": {
+   "approved": 321,
+   "closed": 321,
+   "first": "2024-01-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 58.2794719,
+   "proposals": 687,
+   "refusals": {
+    "cooling down after a loss": 35,
+    "linked pairs together over the limit": 45,
+    "stake above what this market allows": 71,
+    "too many open trades": 291,
+    "total exposure over the limit": 29
+   },
+   "refused": 366,
+   "run": "experiment 2026-12-28 22:10:00.493725",
+   "unfilled": 0
+  },
+  "PortfolioRanked": {
+   "approved": 439,
+   "closed": 439,
+   "first": "2024-01-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": -4.92701861,
+   "proposals": 3032,
+   "refusals": {
+    "linked pairs together over the limit": 375,
+    "stake above what this market allows": 440,
+    "the market moves too little to cover costs": 76,
+    "too many open trades": 2366,
+    "total exposure over the limit": 181
+   },
+   "refused": 2593,
+   "run": "experiment 2026-12-28 22:15:41.907037",
+   "unfilled": 0
+  },
+  "RegimeVolatility": {
+   "approved": 169,
+   "closed": 169,
+   "first": "2024-01-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 32.1646196,
+   "proposals": 1707,
+   "refusals": {
+    "confidence too low": 163,
+    "linked pairs together over the limit": 81,
+    "stake above what this market allows": 243,
+    "too many open trades": 1347,
+    "total exposure over the limit": 136
+   },
+   "refused": 1538,
+   "run": "experiment 2026-12-28 21:26:48.438272",
+   "unfilled": 0
+  },
+  "SlowTrendML": {
+   "approved": 114,
+   "closed": 114,
+   "first": "2024-01-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 17.340261,
+   "proposals": 2710,
+   "refusals": {
+    "confidence too low": 2111,
+    "linked pairs together over the limit": 143,
+    "stake above what this market allows": 321,
+    "too many open trades": 1117,
+    "total exposure over the limit": 74
+   },
+   "refused": 2596,
+   "run": "experiment 2026-12-28 22:48:53.090696",
+   "unfilled": 0
+  },
+  "SlowTrendRanked": {
+   "approved": 179,
+   "closed": 179,
+   "first": "2024-01-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 45.26048952,
+   "proposals": 2107,
+   "refusals": {
+    "linked pairs together over the limit": 149,
+    "stake above what this market allows": 325,
+    "the market moves too little to cover costs": 55,
+    "too many open trades": 1755,
+    "total exposure over the limit": 139
+   },
+   "refused": 1928,
+   "run": "experiment 2026-12-28 22:14:34.177823",
+   "unfilled": 0
+  },
+  "TimeframeConsensus": {
+   "approved": 164,
+   "closed": 164,
+   "first": "2024-01-17T08:00:00+00:00",
+   "hidden": 0,
+   "kind": "experiment",
+   "last": "2026-05-19T00:00:00+00:00",
+   "profit": 41.49459229,
+   "proposals": 1884,
+   "refusals": {
+    "linked pairs together over the limit": 66,
+    "stake above what this market allows": 298,
+    "the market moves too little to cover costs": 62,
+    "too many open trades": 1548,
+    "total exposure over the limit": 116
+   },
+   "refused": 1720,
+   "run": "experiment 2026-12-28 21:30:03.695183",
+   "unfilled": 0
+  },
   "basis-trend-v1": {
    "approved": 62,
    "closed": 62,

@@ -681,7 +681,7 @@ proposal --> refused  --> recorded with its reasons
 
 | الاسم | الوظيفة |
 |---|---|
-| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (671) |
+| `validate.ps1` | فحص الأمان والإعداد وكل الاختبارات (692) |
 | `dashboard.ps1` | اللوحة |
 | `ui.ps1` | FreqUI |
 | `backtest.ps1 --strategy AgentSlowTrend --timerange 20240117-20260519` | اختبار على فترة الدراسة |
@@ -737,6 +737,7 @@ OKX-AGENT-BYKURDY/
 |   |-- calibration.py        stated confidence against results
 |   |-- overlap.py            how much analysts propose the same purchases
 |   |-- advised.py            what the adviser's objections were worth
+|   |-- insight.py            the six read-only readings of the dashboard's "Behind the decision" page
 |   |-- overfit.py            walk forward, and the luck of picking the best
 |   |-- memory.py             experiments, and room left for luck
 |   |-- evaluate.py           study and judge
@@ -768,7 +769,7 @@ OKX-AGENT-BYKURDY/
 |-- dashboard/                the page itself (HTML, CSS, JS)
 |-- docs/                     AUDIT.md (defects), LAB-NOTEBOOK.md (history)
 |-- scripts/                  the commands above
-'-- tests/                    671 tests
+'-- tests/                    692 tests
 ```
 
 </div>

@@ -908,6 +908,7 @@ const VIEWS = [
   ['overview', T('نظرة', 'Overview'), 'pulse'],
   ['strategies', T('الاستراتيجيات', 'Strategies'), 'all'],
   ['decisions', T('القرارات', 'Decisions'), 'eye'],
+  ['insight', T('ما وراء القرار', 'Behind the decision'), 'info'],
   ['versus', T('المقارنة الحية', 'Live comparison'), 'versus'],
   ['risk', T('المخاطر', 'Risk'), 'gate'],
   ['experiments', T('سجل التجارب', 'Experiments'), 'sim'],
@@ -1762,7 +1763,177 @@ function adviceBox(row) {
   return h('div', { class: 'advice', id: `advice-${name}` }, lines);
 }
 
-const DRAW = { overview: overviewView, strategies: strategiesView, decisions: decisionsView, versus: versusView, risk: riskView, experiments: experimentsView, market: marketView, words: wordsView };
+/* ---------- insight: six readings of the records ---------- */
+
+let insight = null, insightFor, insightFailed = false, insightAsked = 0;
+
+async function readInsight() {
+  const asked = ++insightAsked, run = chosenRun;
+  try {
+    const answer = await fetch(`/api/insight${run ? `?run=${encodeURIComponent(run)}` : ''}`);
+    if (!answer.ok) throw new Error(answer.status);
+    const found = await answer.json();
+    if (asked !== insightAsked) return;
+    [insight, insightFor, insightFailed] = [found, run, false];
+  } catch {
+    if (asked !== insightAsked) return;
+    [insight, insightFor, insightFailed] = [null, run, true];
+  }
+  if (view === 'insight') draw(false);
+}
+
+const daysText = (n) => plural(n, ['يوماً واحداً', 'يومين', 'أيام', 'يوماً', 'يوم'], ['day', 'days']);
+const behind = (hours) => hours === null || hours === undefined ? '' : hours < 48 ? hoursText(Math.floor(hours)) : daysText(Math.floor(hours / 24));
+const head = (...names) => h('thead', {}, h('tr', {}, names.map((name) => Array.isArray(name) ? h('th', { scope: 'col', class: 'num' }, name[0]) : h('th', { scope: 'col' }, name))));
+const pane = (letter, wide, title, ...body) => h('section', { class: `plate ins ${wide}`, 'aria-labelledby': `ins-${letter}` }, h('h2', { id: `ins-${letter}` }, h('span', { class: 'letter', 'aria-hidden': 'true' }, letter), title), body);
+
+function decisionPane(d) {
+  if (!d.time) return pane('A', '', T('القرار: من رُشّح ولماذا', 'The decision: who was a candidate, and why'), h('p', {}, T('لا اقتراح شراء في هذا التشغيل بعد.', 'This run has no proposal to buy yet.')));
+  const became = (c) => c.approved ? [lamp('buy', T('اشتُري', 'Bought'))]
+    : c.stepped ? [lamp('wait', T('تنحّى', 'Stepped aside')), h('span', {}, T('لمرشح أقوى في الساعة نفسها: ', 'for a stronger candidate of the same hour: '), h('bdi', {}, c.before ?? ''))]
+      : [lamp('no', T('رُفض', 'Refused')), h('span', {}, c.refusals.map((x) => REFUSALS[x] ?? x).join(T('، ', ', ')))];
+  const best = d.candidates[0];
+  return pane('A', '', T('القرار: من رُشّح ولماذا', 'The decision: who was a candidate, and why'),
+    h('p', { class: 'muted' }, T(`آخر ساعة فيها اقتراح شراء: ${moment(d.time)}. المرشحون مرتبون: من اشتُري أولاً، ثم الأعلى ثقة.`, `The newest hour with a proposal to buy: ${moment(d.time)}. The candidates in order: the one bought first, then by confidence.`)),
+    h('p', {}, h('b', {}, T('أفضل مرشح: ', 'Best candidate: ')), h('bdi', {}, coin(best.pair)), T('، بثقة ', ', confidence '), percent(best.confidence), best.approved ? T('، واشتُري.', ', and it was bought.') : T('، ولم يُشترَ.', ', and it was not bought.')),
+    h('div', { class: 'wide' }, h('table', {}, h('caption', { class: 'only-read' }, T('مرشحو آخر ساعة', 'Candidates of the newest hour')),
+      head(T('العملة', 'Coin'), T('المحلل', 'Analyst'), [T('الثقة', 'Confidence')], [T('المبلغ', 'Amount')], T('حالة السوق', 'Market'), T('ما آل إليه', 'What became of it')),
+      h('tbody', {}, d.candidates.map((c) => h('tr', {}, h('th', { scope: 'row' }, h('bdi', {}, coin(c.pair))), h('td', {}, h('bdi', { dir: 'ltr' }, c.analyst)),
+        h('td', { class: 'num' }, c.confidence === null ? '' : percent(c.confidence)), h('td', { class: 'num' }, c.stake ? `${plain(c.stake)}\u00a0USDT` : ''),
+        h('td', {}, c.condition ? condition(c.condition) : ''), h('td', { class: 'became' }, became(c))))))),
+    h('dl', { class: 'facts' },
+      h('div', {}, h('b', {}, whole(d.proposed)), h('span', {}, T('اقتراح شراء في التشغيل كله', 'proposals to buy in the whole run'))),
+      h('div', {}, h('b', {}, whole(d.approved)), h('span', {}, T('قُبل', 'accepted'))),
+      h('div', {}, h('b', {}, whole(d.refused)), h('span', {}, T('رُفض', 'refused'))),
+      h('div', {}, h('b', {}, whole(d.stepped_aside)), h('span', {}, T('تنحّى لمرشح أقوى', 'stepped aside')))),
+    h('p', { class: 'muted note' }, T('الساعات التي قال فيها المحلل «انتظر» لا تُكتب في السجل، فلا تظهر هنا. والثقة هي ما صرّح به المحلل، وقيمتها الفعلية في القسم التالي.', 'Hours where the analyst said "wait" are not written to the journal, so they do not appear here. Confidence is what the analyst stated; what it was worth is in the next section.')));
+}
+
+function analystsPane(found) {
+  const title = T('المحللون: ماذا كانت نتيجة كل واحد', 'The analysts: what each one came to');
+  if (!found.length) return pane('B', '', title, h('p', {}, T('لا صفقات مغلقة في هذا التشغيل بعد.', 'This run has no closed trade yet.')));
+  const read = (c) => !c.scored ? T('الصفقات أقل من أن تُقاس الثقة', 'Too few trades to measure the confidence')
+    : c.brier > c.brier_of_share_so_far ? T('ثقته لا تتنبأ بشيء: تخمين نسبة الربح السابقة كان أدق منها', 'Its confidence predicts nothing: guessing the past share of wins was more accurate')
+      : T('ثقته أدق من تخمين نسبة الربح السابقة', 'Its confidence is more accurate than guessing the past share of wins');
+  return pane('B', '', title,
+    h('p', { class: 'muted' }, T('من الصفقات المغلقة في السجل. «متوسط الصفقة» هو الربح مقسوماً على عدد الصفقات، و«معامل الربح» مجموع الأرباح على مجموع الخسائر: فوق 1 يعني أن الأرباح أكبر.', 'From the closed trades in the journal. "Per trade" is the profit divided by the number of trades, and "profit factor" is all gains over all losses: above 1 means the gains were larger.')),
+    h('div', { class: 'wide' }, h('table', {}, h('caption', { class: 'only-read' }, title),
+      head(T('المحلل', 'Analyst'), [T('الصفقات', 'Trades')], [T('ربحت', 'Won')], [T('المجموع USDT', 'Total USDT')], [T('متوسط الصفقة', 'Per trade')], [T('معامل الربح', 'Profit factor')], [T('أكبر تراجع', 'Largest drop')]),
+      h('tbody', {}, found.map((a) => h('tr', {}, h('th', { scope: 'row' }, h('bdi', { dir: 'ltr' }, a.analyst), a.hidden ? h('span', { class: 'muted' }, T(` (${whole(a.hidden)} محجوبة)`, ` (${whole(a.hidden)} hidden)`)) : null),
+        h('td', { class: 'num' }, whole(a.trades)), h('td', { class: 'num' }, a.trades ? percent(a.won / a.trades) : ''), a.trades ? money(a.profit) : h('td', {}),
+        a.expectancy === null ? h('td', {}) : money(a.expectancy), h('td', { class: 'num' }, a.profit_factor === null ? '' : plain(a.profit_factor)), h('td', { class: 'num' }, a.trades ? plain(a.drawdown) : '')))))),
+    found.filter((a) => a.trades).map((a) => h('div', { class: 'analyst' },
+      h('h3', {}, h('bdi', { dir: 'ltr' }, a.analyst)),
+      h('p', {}, h('b', {}, T('الثقة: ', 'Confidence: ')), T(`صرّح في المتوسط بـ ${percent(a.confidence.stated)}، وربح فعلاً ${percent(a.confidence.won)} من صفقاته. `, `It stated ${percent(a.confidence.stated)} on average, and ${percent(a.confidence.won)} of its trades won. `), read(a.confidence), '.',
+        a.confidence.scored ? h('span', { class: 'muted' }, T(` (خطأ الثقة ${plain(a.confidence.brier)} مقابل ${plain(a.confidence.brier_of_share_so_far)} للتخمين، والأقل أفضل)`, ` (error of the confidence ${plain(a.confidence.brier)} against ${plain(a.confidence.brier_of_share_so_far)} for the guess; lower is better)`)) : null),
+      h('div', { class: 'wide' }, h('table', {}, h('caption', { class: 'only-read' }, T('حسب حالة السوق', 'By market condition')),
+        head(T('حالة السوق', 'Market condition'), [T('الصفقات', 'Trades')], [T('ربحت', 'Won')], [T('المجموع USDT', 'Total USDT')]),
+        h('tbody', {}, a.by_state.map((x) => h('tr', {}, h('th', { scope: 'row' }, x.state === 'not recorded' ? T('غير مسجلة', 'not recorded') : condition(x.state)),
+          h('td', { class: 'num' }, whole(x.trades)), h('td', { class: 'num' }, percent(x.won / x.trades)), money(x.profit)))))))));
+}
+
+function meter(label, used, most, unit) {
+  if (used === null || used === undefined) return h('div', { class: 'meter' }, h('span', {}, label), h('b', { class: 'muted' }, T('غير مسجَّل', 'not recorded')));
+  const share = most ? Math.min(1, Math.max(0, used / most)) : 0;
+  return h('div', { class: 'meter' }, h('span', {}, label), h('b', { class: 'num' }, h('bdi', { dir: 'ltr' }, `${plain(used)} / ${plain(most)}`), unit ? `\u00a0${unit}` : ''),
+    h('i', { class: share >= 1 ? 'full' : share >= 0.75 ? 'near' : '', 'aria-hidden': 'true' }, h('i', { style: `inline-size:${100 * share}%` })));
+}
+
+function riskPane(r, halted) {
+  const title = T('المخاطر: ما المشغول وما المتاح', 'The risk: what is in use, what is free');
+  const most = Math.max(1, ...r.refusals.map((x) => x.times));
+  return pane('C', 'half', title,
+    halted ? h('p', { class: 'alert', role: 'alert' }, h('b', {}, T('زر الإيقاف يعمل: ', 'The kill switch is on: ')), T('كل شراء جديد مرفوض، والخروج من الصفقات متاح.', 'every new purchase is refused, and leaving a trade stays possible.')) : null,
+    r.at ? [h('p', { class: 'muted' }, T(`كما كانت حين سُئلت طبقة المخاطر آخر مرة: ${moment(r.at)}.`, `As things stood when the risk layer was last asked: ${moment(r.at)}.`)),
+      meter(T('المبلغ في الصفقات المفتوحة', 'Amount in open trades'), r.exposure, r.max_exposure, 'USDT'),
+      meter(T('الصفقات المفتوحة', 'Open trades'), r.held?.length, r.max_open_trades),
+      meter(T('في العملات المترابطة مع المرشح', 'In coins that move with the candidate'), r.linked_exposure, r.max_linked_exposure, 'USDT'),
+      meter(T('خسارة اليوم', 'Loss of the day'), r.day_loss, r.max_daily_loss, 'USDT'),
+      meter(T('التراجع عن أفضل نتيجة', 'Drop from the best result'), r.drawdown, r.max_drawdown, 'USDT'),
+      r.room === null || r.seats_free === null ? null : h('p', {}, T(`المتاح لصفقة جديدة: ${plain(r.room)} USDT`, `Free for a new trade: ${plain(r.room)} USDT`), T('، و', ', and '), plural(r.seats_free, ['مقعد واحد', 'مقعدان', 'مقاعد', 'مقعداً', 'مقعد'], ['seat', 'seats']), '. ',
+        r.held.length ? [T('كان يملك: ', 'It held: '), list(r.held.map(coin)), '.'] : T('لم يكن يملك شيئاً.', 'It held nothing.'))]
+      : h('p', {}, T('لا يحمل هذا التشغيل أرقام المخاطر لحظة السؤال: سُجّل قبل أن تُكتب هذه الأرقام، أو لم يُقترح فيه شراء بعد.', 'This run carries no risk figures of the moment of asking: it was recorded before they were written, or nothing was proposed in it yet.')),
+    r.open.length ? h('p', {}, h('b', {}, T('ما زالت مفتوحة: ', 'Still open: ')), list(r.open.map((x) => `${coin(x.pair)}${x.stake ? ` (${plain(x.stake)} USDT)` : ''}`))) : null,
+    h('h3', {}, T('أي الحدود رفضت، في التشغيل كله', 'Which limits refused, over the whole run')),
+    r.refusals.length ? h('table', {}, h('caption', { class: 'only-read' }, T('الرفض حسب السبب', 'Refusals by reason')),
+      h('tbody', {}, r.refusals.map((x) => h('tr', {}, h('th', { scope: 'row' }, REFUSALS[x.reason] ?? h('bdi', { dir: 'ltr' }, x.reason)), h('td', { class: 'num' }, whole(x.times)),
+        h('td', { class: 'share', 'aria-hidden': 'true' }, h('i', { style: `width:${(100 * x.times) / most}%` }))))))
+      : h('p', { class: 'muted' }, T('لم يُرفض شيء.', 'Nothing was refused.')));
+}
+
+function adviserPane(a) {
+  const title = T('المستشار: ماذا قال، وهل أفاد', 'The adviser: what it said, and whether it helped');
+  const w = a.worth;
+  return pane('D', 'half', title,
+    h('p', { class: 'muted' }, T('المستشار نموذج ذكاء اصطناعي يستطيع أن يعترض على شراء فقط. لا يقترح ولا يشتري ولا يغيّر مبلغاً أو حداً، وطبقة المخاطر تحكم بعده. يُسأل من البرنامج مباشرة، فلا نسخ ولا لصق هنا.', 'The adviser is an AI model that can only object to a purchase. It proposes nothing, buys nothing and changes no amount or limit, and the risk layer rules after it. The program asks it directly, so nothing is copied or pasted here.')),
+    a.asked ? h('dl', { class: 'facts' },
+      h('div', {}, h('b', {}, whole(a.asked)), h('span', {}, T('قراراً توقف على جوابه', 'decisions hung on its answer'))),
+      h('div', {}, h('b', {}, whole(a.heard)), h('span', {}, T('سُمع فيها', 'where it was heard'))),
+      h('div', {}, h('b', {}, whole(a.objected)), h('span', {}, T('اعترض فيها', 'where it objected'))))
+      : h('p', {}, T('لم يتوقف أي قرار في هذا التشغيل على جواب من المستشار.', 'No decision of this run hung on an answer of the adviser.')),
+    w ? h('p', {}, h('b', {}, T('قيمة اعتراضاته: ', 'What its objections were worth: ')),
+      w.objections_known ? T(`من ${whole(w.objections_known)} اعتراضاً عُرفت نتيجته: ${whole(w.useful)} جنّب خسارة، و${whole(w.false)} أضاع ربحاً. `, `Of ${whole(w.objections_known)} objections whose outcome is known: ${whole(w.useful)} avoided a loss, and ${whole(w.false)} missed a gain. `) : T('لا اعتراض عُرفت نتيجته بعد. ', 'No objection has a known outcome yet. '),
+      w.enough ? null : h('span', { class: 'k-warn' }, T('العدد أقل من أن يُحكم به.', 'Too few to judge by.')))
+      : h('p', { class: 'alert warn' }, h('b', {}, T('لم تُقس قيمته. ', 'Its value is not measured. ')),
+        a.asked && a.why ? [T('السبب كما كتبه البرنامج: ', 'The reason in the program\'s own words: '), h('bdi', { dir: 'ltr' }, a.why), '. '] : T('لا يوجد تشغيل سُئل فيه نموذج حقيقي وقورن بالمرجع. ', 'No run exists where a real model was asked and compared with the baseline. '),
+        T('تحليل مقنع ليس دليلاً على فائدة.', 'A convincing analysis is no proof of use.')),
+    a.history.length ? [h('h3', {}, T('آخر أجوبته', 'Its latest answers')), h('ul', { class: 'status' }, a.history.map((x) => h('li', {},
+      icon(x.heard !== true ? 'wait' : x.objects ? 'no' : 'yes', x.heard !== true ? 'waits' : x.objects ? 'loss' : 'win'),
+      h('div', {}, h('h3', {}, h('bdi', {}, coin(x.pair)), T('، ', ', '), moment(x.time)),
+        h('p', { class: 'muted' }, x.heard !== true ? T('لم يُسمع، فلم يُشترَ شيء.', 'It was not heard, so nothing was bought.') : x.objects ? T('اعترض: ', 'It objected: ') : T('لم يعترض: ', 'It did not object: '), x.heard === true ? h('bdi', { dir: 'ltr' }, x.words) : null)))))] : null,
+    h('p', { class: 'muted note' }, T(`الأجوبة المحفوظة على هذا الحاسوب: ${a.kept === null ? 'لم تُقرأ' : whole(a.kept)}. الجواب المحفوظ لا يُدفع ثمنه مرتين، ولا يُقبل إلا للسؤال نفسه حرفاً بحرف.`, `Answers kept on this computer: ${a.kept === null ? 'not read' : whole(a.kept)}. A kept answer is not paid for twice, and is accepted only for the very same question.`)));
+}
+
+function qualityPane(q) {
+  const title = T('البيانات: هل هي كاملة وحديثة', 'The data: whether it is whole and fresh');
+  const cell = (feed) => !feed || feed.last === null ? h('td', { class: 'muted' }, T('لا ملفات', 'no files'))
+    : h('td', { class: feed.behind_hours > 72 ? 'k-warn' : '' }, h('bdi', {}, dayYear(feed.last - HOUR)), h('small', {}, T(`متأخرة ${behind(feed.behind_hours)}`, `${behind(feed.behind_hours)} behind`)));
+  return pane('E', 'wider', title,
+    h('p', { class: 'muted' }, T('لكل عملة: الساعات الناقصة في شموعها، وآخر يوم وصل من كل مصدر. الشموع هي ما تقرر عليه الاستراتيجيات. التمويل والفارق مع العقود وضغط الشراء مصادر إضافية جُرّبت ولم تدخل المرجع.', 'For every coin: the hours missing from its candles, and the last day each source reached. The candles are what the strategies decide on. Funding, the gap to the swap and buying pressure are extra sources that were tried and are not part of the baseline.')),
+    h('div', { class: 'wide' }, h('table', { class: 'fresh' }, h('caption', { class: 'only-read' }, title),
+      head(T('العملة', 'Coin'), [T('ساعات ناقصة', 'Missing hours')], T('الشموع', 'Candles'), T('التمويل', 'Funding'), T('الفارق مع العقود', 'Gap to the swap'), T('ضغط الشراء', 'Buying pressure')),
+      h('tbody', {}, Object.entries(q).map(([pair, x]) => h('tr', {}, h('th', { scope: 'row' }, h('bdi', {}, coin(pair))),
+        h('td', { class: `num ${x.candles?.gaps ? 'loss' : ''}` }, x.candles ? whole(x.candles.gaps) : ''), cell(x.candles), cell(x.funding), cell(x.basis), cell(x.flow)))))),
+    h('p', { class: 'muted note' }, T('اللون الأصفر: المصدر متأخر أكثر من ثلاثة أيام. يُحدَّث من زر «حدّث البيانات» في صفحة «نظرة».', 'Yellow: the source is more than three days behind. It is updated with the "Update the data" key on the Overview page.')));
+}
+
+function healthPane(x, paperNow, halted) {
+  const title = T('النظام: هل كل شيء سليم', 'The system: whether all is sound');
+  const line = (name, look, heading, text) => h('li', {}, icon(name, look), h('div', {}, h('h3', {}, heading), h('p', { class: 'muted' }, text)));
+  const size = (bytes) => bytes > 1048576 ? `${plain(bytes / 1048576)} MB` : `${whole(bytes / 1024)} KB`;
+  const FILES = { 'decisions.sqlite': T('سجل القرارات', 'The journal of decisions'), 'experiments.sqlite': T('سجل التجارب', 'The registry of experiments'), 'advice.sqlite': T('أجوبة المستشار المحفوظة', 'The kept answers of the adviser') };
+  return pane('F', 'narrow', title, h('ul', { class: 'status' },
+    paperNow.running ? line('yes', 'win', T('Freqtrade يعمل في التداول التجريبي', 'Freqtrade is running in paper trading'), h('bdi', {}, paperNow.strategy))
+      : line('wait', 'waits', T('Freqtrade متوقف', 'Freqtrade is stopped'), T('لا تداول تجريبي يعمل الآن. الاختبارات على الأسعار السابقة لا تحتاج إليه.', 'No paper trading runs now. Tests on past prices do not need it.')),
+    halted ? line('no', 'loss', T('زر الإيقاف: الشراء موقوف', 'Kill switch: buying is off'), T('الخروج من الصفقات يبقى متاحاً.', 'Leaving a trade stays possible.'))
+      : line('yes', 'win', T('زر الإيقاف: الشراء مسموح', 'Kill switch: buying is allowed'), T('يوقف كل شراء جديد فوراً متى شغّلته.', 'It stops every new purchase at once when switched on.')),
+    x.files.map((f) => !f.exists ? line('wait', 'waits', FILES[f.file] ?? f.file, T('الملف غير موجود على هذا الحاسوب.', 'The file is not on this computer.'))
+      : f.ok === null ? line('wait', 'waits', FILES[f.file] ?? f.file, [T('لم يُفحص الآن، فالملف مشغول: ', 'Not checked now, the file is busy: '), h('bdi', { dir: 'ltr' }, f.said ?? '')])
+      : f.ok ? line('yes', 'win', FILES[f.file] ?? f.file, [T('سليم بفحص SQLite، حجمه ', 'Sound by SQLite\'s check, its size '), h('bdi', { dir: 'ltr' }, size(f.bytes))])
+        : line('no', 'loss', FILES[f.file] ?? f.file, [T('الفحص وجد خللاً: ', 'The check found a fault: '), h('bdi', { dir: 'ltr' }, f.said ?? '')])),
+    x.unread ? line('no', 'loss', T('لم يُقرأ سجل القرارات', 'The journal could not be read'), h('bdi', { dir: 'ltr' }, x.unread)) : null,
+    x.unread ? null : line('clock', '', T('آخر اقتراح شراء في التداول التجريبي', 'Last proposal to buy in paper trading'), x.last_paper ? [moment(x.last_paper.time), T('، ', ', '), h('bdi', {}, coin(x.last_paper.pair)), T('. الساعات التي ينتظر فيها المحلل لا تُكتب، فهذا ليس آخر وقت عمل فيه البرنامج.', '. Hours where the analyst waits are not written, so this is not the last time the program was alive.')] : T('لم يُسجَّل اقتراح من تداول تجريبي بعد.', 'No proposal of paper trading is on record yet.')),
+    x.unread ? null : line('clock', '', T('آخر قرار مسجَّل', 'Last decision on record'), x.last_decision ? [moment(x.last_decision.time), T('، ', ', '), h('bdi', {}, coin(x.last_decision.pair)), T('، ', ', '), x.last_decision.approved ? T('قُبل', 'accepted') : T('رُفض', 'refused')] : T('السجل فارغ.', 'The journal is empty.')),
+    x.unread ? null : x.incidents.all ? line('warn', 'waits', T(`تدخّلت الحمايات ${times(x.incidents.all)}`, `Safeguards had to act ${times(x.incidents.all)}`),
+      [T(`منها ${whole(x.incidents.day)} في آخر 24 ساعة. حسب المصدر: `, `${whole(x.incidents.day)} of them in the last 24 hours. By source: `), x.incidents.by_source.map((one, at) => [at ? T('، ', ', ') : '', h('bdi', { dir: 'ltr' }, one.source), ` ${whole(one.times)}`]), T('. التفاصيل في صفحة «المخاطر».', '. The details are on the Risk page.')])
+      : line('yes', 'win', T('لا أخطاء مسجَّلة', 'No fault on record'), T('كل تدخّل من الحمايات يُكتب ويُعدّ هنا.', 'Every time a safeguard acts it is written and counted here.'))));
+}
+
+function insightView() {
+  const lede = (more) => h('section', { class: 'lede' }, h('h1', {}, T('ما وراء القرار', 'Behind the decision')),
+    h('p', {}, T('ستة أسئلة عن التشغيل المختار، تُجاب من السجلات كما هي: من رُشّح، كيف أدّى كل محلل، ما حال المخاطر، ماذا قال المستشار، هل البيانات سليمة، وهل النظام يعمل. هذه الصفحة تقرأ فقط ولا تغيّر شيئاً.', 'Six questions about the chosen run, answered from the records as they are: who was a candidate, how each analyst did, how the risk stands, what the adviser said, whether the data is sound, and whether the system works. This page only reads and changes nothing.')), more);
+  if (insightFor !== chosenRun || (!insight && !insightFailed)) { readInsight(); if (!insight) return { nodes: [lede(h('p', { class: 'muted', role: 'status' }, T('تُقرأ السجلات…', 'Reading the records…')))] }; }
+  if (!insight) return { nodes: [lede(h('p', { class: 'alert', role: 'alert' }, h('b', {}, T('لم تُقرأ السجلات. ', 'The records could not be read. ')), T('تأكد أن برنامج اللوحة يعمل ثم حدّث الصفحة.', 'Check that the dashboard program is running, then reload the page.')))] };
+  const x = insight, run = data.runs.find((r) => r.run === x.run), halted = x.halted;
+  return { nodes: [
+    lede(run ? h('p', { class: 'muted' }, T('التشغيل المعروض: ', 'The run shown: '), h('bdi', {}, x.strategy ?? run.who ?? ''), T('، ', ', '), KINDS[run.kind] ?? run.kind, T('. يُغيَّر من قائمة التشغيل في صفحة «القرارات».', '. It is changed in the list of runs on the Decisions page.'))
+      : h('p', { class: 'muted' }, T('لا تشغيل مسجَّل بعد، فالأقسام الأربعة الأولى فارغة.', 'No run is on record yet, so the first four sections are empty.')),
+    x.unread ? h('p', { class: 'alert', role: 'alert' }, h('b', {}, T('لم يُقرأ سجل هذا التشغيل، فالأقسام الأربعة الأولى ليست فارغة حقاً. ', 'The journal of this run could not be read, so the first four sections are not truly empty. ')), h('bdi', { dir: 'ltr' }, x.unread)) : null),
+    decisionPane(x.decision), analystsPane(x.analysts), riskPane(x.risk, halted), adviserPane(x.adviser), qualityPane(x.quality), healthPane(x.health, live.paper ?? x.paper, halted),
+  ] };
+}
+
+const DRAW = { overview: overviewView, strategies: strategiesView, decisions: decisionsView, insight: insightView, versus: versusView, risk: riskView, experiments: experimentsView, market: marketView, words: wordsView };
 
 /* ---------- start ---------- */
 
@@ -1824,6 +1995,9 @@ async function refresh(entering) {
   }
   chosenRun = data.run ?? chosenRun;
   live = { ...live, job: data.job, paper: data.paper };
+  // The six readings follow the journal: when the page reads it again, they are read again too.
+  // A change of run is read by the section itself as it is drawn.
+  if (view === 'insight' && insightFor === chosenRun) readInsight();
   drawnAt = Date.now();
   draw(entering);
 }
@@ -1846,6 +2020,7 @@ async function poll() {
 function go() {
   const wanted = location.hash.slice(1);
   view = wanted in DRAW ? wanted : 'overview';
+  if (view === 'insight') insightFor = undefined;  // entered again: read again, what was shown is from the last visit
   if (data) { draw(true); $('main').focus({ preventScroll: true }); }
 }
 window.addEventListener('hashchange', go);
